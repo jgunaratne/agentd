@@ -259,6 +259,7 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
   <form id="authForm" class="auth-form">
     <input id="tokenInput" type="password" placeholder="admin bearer token" autocomplete="off" size="34">
     <button id="connectBtn" class="primary" type="submit">Connect</button>
+    <button id="forgetBtn" type="button" disabled>Forget</button>
     <button id="pauseBtn" type="button" disabled>Pause</button>
     <button id="clearBtn" type="button" class="danger" disabled>Clear</button>
   </form>

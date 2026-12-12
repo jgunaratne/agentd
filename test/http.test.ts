@@ -421,9 +421,16 @@ describe("debug view", () => {
 		const reply = await call("GET", "/debug");
 		expect(reply.status).toBe(200);
 		expect(typeof reply.body).toBe("string");
-		expect(reply.body as string).toContain("agentd /debug");
-		expect(reply.body as string).not.toContain("test-node");
-		expect(reply.body as string).not.toContain(workspace);
+		const html = reply.body as string;
+		expect(html).toContain("agentd /debug");
+		expect(html).not.toContain("test-node");
+		expect(html).not.toContain(workspace);
+		// Every DOM element looked up by $("id") in the inline script must exist in the HTML.
+		const referenced = [...html.matchAll(/\$\("([^"]+)"\)/g)].map((match) => match[1]);
+		expect(referenced.length).toBeGreaterThan(0);
+		for (const id of referenced) {
+			expect(html).toContain(`id="${id}"`);
+		}
 	});
 
 	it("requires admin scope for /v1/debug/events", async () => {
