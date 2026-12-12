@@ -1,5 +1,5 @@
 #!/usr/bin/env bash
-# Run the compiled remote-agent CLI from any directory, including through a symlink.
+# Run the compiled agentd CLI from any directory, including through a symlink.
 set -euo pipefail
 
 SOURCE="${BASH_SOURCE[0]}"
@@ -14,7 +14,7 @@ done
 ROOT="$(cd "$(dirname "$SOURCE")/.." && pwd)"
 
 if [ ! -f "$ROOT/dist/cli.js" ]; then
-  echo "remote-agent: not built yet. Run 'npm install && npm run build' in $ROOT." >&2
+  echo "agentd: not built yet. Run 'npm install && npm run build' in $ROOT." >&2
   exit 1
 fi
 exec node "$ROOT/dist/cli.js" "$@"

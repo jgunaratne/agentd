@@ -8,7 +8,7 @@ let workspace: string;
 let manager: TaskManager;
 
 beforeEach(() => {
-	workspace = realpathSync(mkdtempSync(join(tmpdir(), "remote-agent-tasks-")));
+	workspace = realpathSync(mkdtempSync(join(tmpdir(), "agentd-tasks-")));
 	manager = new TaskManager({ killGraceMs: 200 });
 });
 

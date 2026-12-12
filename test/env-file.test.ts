@@ -32,7 +32,7 @@ describe("parseEnvFile", () => {
 
 describe("loadEnvFile", () => {
 	it("returns nothing for a missing file and the variables of an existing one", () => {
-		const directory = mkdtempSync(join(tmpdir(), "remote-agent-env-"));
+		const directory = mkdtempSync(join(tmpdir(), "agentd-env-"));
 		try {
 			const path = join(directory, "node.env");
 			expect(loadEnvFile(path)).toEqual({});

@@ -1,12 +1,12 @@
 {
-	"name": "remote-agent",
+	"name": "agentd",
 	"private": true,
 	"type": "module",
 	"version": "0.1.0",
 	"description": "A harness that lets coding agents work on other computers over HTTPS",
 	"license": "MIT",
 	"bin": {
-		"remote-agent": "./bin/remote-agent"
+		"agentd": "./bin/agentd"
 	},
 	"scripts": {
 		"build": "tsc -p tsconfig.build.json",

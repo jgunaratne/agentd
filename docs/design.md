@@ -1,4 +1,4 @@
-# remote-agent: design
+# agentd: design
 
 ## Status
 
@@ -85,7 +85,7 @@ One package with no runtime dependency outside Node's standard library.
 | `src/daemon/env-file.ts` | Reads the env file whose variables agent runs receive | built |
 | `src/daemon/protect.ts` | Keeps the file tools away from env files and node state | built |
 | `src/main.ts`, `src/cli.ts` | `serve` and `token` commands | built |
-| `bin/remote-agent` | Launcher for the compiled CLI | built |
+| `bin/agentd` | Launcher for the compiled CLI | built |
 
 The sources are TypeScript and are compiled with `tsc` into `dist/`, which is
 plain JavaScript with no native modules. A node needs Node and that folder.
@@ -299,8 +299,8 @@ This is remote command execution by design.
 
 ```bash
 npm install && npm run build
-bin/remote-agent token create --name laptop --scope exec
-bin/remote-agent serve --listen 127.0.0.1:8443 --cwd /path/to/project
+bin/agentd token create --name laptop --scope exec
+bin/agentd serve --listen 127.0.0.1:8443 --cwd /path/to/project
 ```
 
 Optional `serve` flags: `--name NAME`, `--env-file FILE`, and
@@ -308,7 +308,7 @@ Optional `serve` flags: `--name NAME`, `--env-file FILE`, and
 local reverse proxy; tested in unit tests against loopback, not tested with a
 non-loopback peer since the daemon only listens on loopback).
 
-State lives in `$REMOTE_AGENT_HOME`, or `~/.remote-agent` when that is unset.
+State lives in `$AGENTD_HOME`, or `~/.agentd` when that is unset.
 `SETUP.md` is a step-by-step guide for setting up a node.
 
 ## Open points

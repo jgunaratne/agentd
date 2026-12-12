@@ -24,7 +24,7 @@ let daemon: RunningDaemon;
 let tokens: Record<Scope, string>;
 
 beforeEach(async () => {
-	root = realpathSync(mkdtempSync(join(tmpdir(), "remote-agent-http-")));
+	root = realpathSync(mkdtempSync(join(tmpdir(), "agentd-http-")));
 	workspace = join(root, "workspace");
 	mkdirSync(workspace);
 	store = new TokenStore(join(root, "state", "tokens.json"));
@@ -402,7 +402,7 @@ describe("agents", () => {
 	});
 
 	it("reports an agent whose program is missing through the task", async () => {
-		writeAgents({ agents: { ghost: { command: ["remote-agent-no-such-program", "{prompt}"] } } });
+		writeAgents({ agents: { ghost: { command: ["agentd-no-such-program", "{prompt}"] } } });
 		const reply = await call("POST", "/v1/agents/ghost/runs", tokens.exec, { prompt: "x", wait_ms: 5000 });
 		expect(reply.body).toMatchObject({ state: "exited", exitCode: null });
 		expect((reply.body as { stderr: string }).stderr).toContain("Failed to run command");

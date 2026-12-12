@@ -1,3 +1,4 @@
+import { existsSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -28,16 +29,17 @@ const DEFAULT_LISTEN = "127.0.0.1:8443";
 /** The directory that holds `dist/` or `src/`. */
 const INSTALL_ROOT = fileURLToPath(new URL("..", import.meta.url));
 
-const USAGE = `remote-agent ${VERSION}
+const USAGE = `agentd ${VERSION}
 
 Usage:
-  remote-agent serve [--listen HOST:PORT] [--cwd DIR] [--name NAME] [--env-file FILE] [--client-address-header NAME]
-  remote-agent token create --name NAME --scope ${SCOPES.join("|")} [--ttl-days N]
-  remote-agent token list
-  remote-agent token revoke ID
+  agentd serve [--listen HOST:PORT] [--cwd DIR] [--name NAME] [--env-file FILE] [--client-address-header NAME]
+  agentd token create --name NAME --scope ${SCOPES.join("|")} [--ttl-days N]
+  agentd token list
+  agentd token revoke ID
 
 Every command accepts --state-dir DIR. The state directory defaults to
-$REMOTE_AGENT_HOME, then ~/.remote-agent.
+$AGENTD_HOME, then ~/.agentd. A node set up under the earlier name keeps using
+$REMOTE_AGENT_HOME or ~/.remote-agent until ~/.agentd exists.
 `;
 
 class UsageError extends Error {}
@@ -69,8 +71,28 @@ function parse(argv: string[]): Parsed {
 	return { positional, flags };
 }
 
+/**
+ * Where a node keeps its tokens and agent list.
+ *
+ * An installation made under the project's earlier name, remote-agent, keeps
+ * working: its variable and its directory are used when the new ones are
+ * absent, so an upgrade does not appear to lose every token.
+ */
+export function resolveStateDirectory(
+	flag: string | undefined,
+	environment: Record<string, string | undefined>,
+	home: string,
+	exists: (path: string) => boolean = existsSync,
+): string {
+	const chosen = flag ?? environment.AGENTD_HOME ?? environment.REMOTE_AGENT_HOME;
+	if (chosen) return resolve(chosen);
+	const current = join(home, ".agentd");
+	const legacy = join(home, ".remote-agent");
+	return !exists(current) && exists(legacy) ? legacy : current;
+}
+
 function stateDirectory(flags: Map<string, string>): string {
-	return resolve(flags.get("state-dir") ?? process.env.REMOTE_AGENT_HOME ?? join(homedir(), ".remote-agent"));
+	return resolveStateDirectory(flags.get("state-dir"), process.env, homedir());
 }
 
 function tokenCommand(parsed: Parsed, output: Output): number {
@@ -111,7 +133,7 @@ function tokenCommand(parsed: Parsed, output: Output): number {
 		const id = parsed.positional[2];
 		if (!id) throw new UsageError("token revoke needs a token id.");
 		if (!store.revoke(id)) {
-			output.err(`remote-agent: no token with id ${id}.\n`);
+			output.err(`agentd: no token with id ${id}.\n`);
 			return 1;
 		}
 		output.out(`Revoked ${id}.\n`);
@@ -156,11 +178,11 @@ async function serve(parsed: Parsed, output: Output): Promise<number> {
 		host,
 		port,
 	});
-	output.out(`remote-agent node "${name}" listening on ${daemon.url}\n`);
+	output.out(`agentd node "${name}" listening on ${daemon.url}\n`);
 	const variables = Object.keys(agentEnv).length;
 	if (variables > 0) output.out(`Agent runs receive ${variables} variable(s) from ${envFile}\n`);
 	if (tokens.list().length === 0) {
-		output.err("No tokens exist yet. Create one with: remote-agent token create --name NAME --scope exec\n");
+		output.err("No tokens exist yet. Create one with: agentd token create --name NAME --scope exec\n");
 	}
 
 	await new Promise<void>((stop) => {
@@ -190,7 +212,7 @@ export async function main(argv: string[], output: Output = STANDARD_OUTPUT): Pr
 		throw new UsageError(command === undefined ? "No command given." : `Unknown command "${command}".`);
 	} catch (error) {
 		if (!(error instanceof UsageError)) throw error;
-		output.err(`remote-agent: ${error.message}\n\n${USAGE}`);
+		output.err(`agentd: ${error.message}\n\n${USAGE}`);
 		return 2;
 	}
 }

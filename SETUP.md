@@ -1,4 +1,4 @@
-# Setting up a remote-agent node
+# Setting up an agentd node
 
 This guide is written for a coding agent that sets up one node on the machine
 it is running on. Follow it in order.
@@ -44,7 +44,7 @@ Getting the repository onto the machine is the operator's job. It has no
 published location yet.
 
 ```bash
-export REPO_DIR=/absolute/path/to/remote-agent
+export REPO_DIR=/absolute/path/to/agentd
 export PROJECT_DIR=/absolute/path/to/project
 export NODE_NAME=my-node
 export PORT=8443
@@ -81,15 +81,15 @@ and `package.json`.
 **Check, for both:**
 
 ```bash
-cd "$REPO_DIR" && bin/remote-agent --help | head -1
+cd "$REPO_DIR" && bin/agentd --help | head -1
 ```
 
-Expected: `remote-agent 0.1.0`. If it prints `not built yet`, step 2 did not
+Expected: `agentd 0.1.0`. If it prints `not built yet`, step 2 did not
 finish.
 
 ## Step 3: know where state lives
 
-Tokens are stored in `~/.remote-agent/tokens.json`. Set `REMOTE_AGENT_HOME` to
+Tokens are stored in `~/.agentd/tokens.json`. Set `AGENTD_HOME` to
 use another directory. The directory is created on first use with mode 0700,
 and the file has mode 0600. Only hashes of tokens are stored.
 
@@ -99,11 +99,11 @@ Nothing to run in this step.
 
 ```bash
 cd "$REPO_DIR"
-bin/remote-agent serve --listen "127.0.0.1:$PORT" --cwd "$PROJECT_DIR" --name "$NODE_NAME" \
-  > /tmp/remote-agent-setup.log 2>&1 &
-echo $! > /tmp/remote-agent-setup.pid
+bin/agentd serve --listen "127.0.0.1:$PORT" --cwd "$PROJECT_DIR" --name "$NODE_NAME" \
+  > /tmp/agentd-setup.log 2>&1 &
+echo $! > /tmp/agentd-setup.pid
 sleep 1
-cat /tmp/remote-agent-setup.log
+cat /tmp/agentd-setup.log
 ```
 
 If a local reverse proxy sits in front of the node, also pass
@@ -115,7 +115,7 @@ when the peer is loopback and falls back to the socket address otherwise.
 Expected first line:
 
 ```
-remote-agent node "my-node" listening on http://127.0.0.1:8443
+agentd node "my-node" listening on http://127.0.0.1:8443
 ```
 
 A line that starts with `No tokens exist yet` is normal on a new node. A line
@@ -131,7 +131,7 @@ The token is held in a shell variable and never printed.
 ```bash
 cd "$REPO_DIR"
 URL="http://127.0.0.1:$PORT"
-TOKEN=$(bin/remote-agent token create --name setup-check --scope exec --ttl-days 1 | awk '/^token:/ {print $2}')
+TOKEN=$(bin/agentd token create --name setup-check --scope exec --ttl-days 1 | awk '/^token:/ {print $2}')
 
 curl --noproxy '*' -s "$URL/healthz"; echo
 curl --noproxy '*' -s -o /dev/null -w '%{http_code}\n' "$URL/v1/info"
@@ -151,7 +151,7 @@ Expected, in order:
 Then revoke the temporary token and confirm that it stopped working:
 
 ```bash
-bin/remote-agent token revoke "$(bin/remote-agent token list | awk '/setup-check/ {print $1}')"
+bin/agentd token revoke "$(bin/agentd token list | awk '/setup-check/ {print $1}')"
 curl --noproxy '*' -s -o /dev/null -w '%{http_code}\n' -H "Authorization: Bearer $TOKEN" "$URL/v1/info"
 unset TOKEN
 ```
@@ -161,10 +161,10 @@ Expected: `Revoked` followed by an ID, then `401`.
 ## Step 6: stop the hand-started node
 
 ```bash
-kill "$(cat /tmp/remote-agent-setup.pid)"
+kill "$(cat /tmp/agentd-setup.pid)"
 sleep 1
-kill -0 "$(cat /tmp/remote-agent-setup.pid)" 2>/dev/null && echo "still running" || echo "stopped"
-rm -f /tmp/remote-agent-setup.pid /tmp/remote-agent-setup.log
+kill -0 "$(cat /tmp/agentd-setup.pid)" 2>/dev/null && echo "still running" || echo "stopped"
+rm -f /tmp/agentd-setup.pid /tmp/agentd-setup.log
 ```
 
 Expected: `stopped`.
@@ -175,16 +175,16 @@ Expected: `stopped`.
 verify`. Starting, restarting and surviving a logout under systemd have not
 been tried. After starting it, repeat the `healthz` check from step 5.
 
-Write `~/.config/systemd/user/remote-agent.service`, with the four inputs
+Write `~/.config/systemd/user/agentd.service`, with the four inputs
 replaced by their real values. systemd does not expand shell variables here.
 
 ```ini
 [Unit]
-Description=remote-agent node
+Description=agentd node
 After=network.target
 
 [Service]
-ExecStart=REPO_DIR/bin/remote-agent serve --listen 127.0.0.1:PORT --cwd PROJECT_DIR --name NODE_NAME
+ExecStart=REPO_DIR/bin/agentd serve --listen 127.0.0.1:PORT --cwd PROJECT_DIR --name NODE_NAME
 Restart=on-failure
 RestartSec=2
 
@@ -193,10 +193,10 @@ WantedBy=default.target
 ```
 
 ```bash
-systemd-analyze --user verify ~/.config/systemd/user/remote-agent.service
+systemd-analyze --user verify ~/.config/systemd/user/agentd.service
 systemctl --user daemon-reload
-systemctl --user enable --now remote-agent.service
-systemctl --user status remote-agent.service --no-pager | head -5
+systemctl --user enable --now agentd.service
+systemctl --user status agentd.service --no-pager | head -5
 ```
 
 Two things can go wrong here:
@@ -217,7 +217,7 @@ Skip this section unless the operator asked for it.
 A node can start agent programs that are installed on it. Tested with a
 stand-in program only. No real agent CLI has been run through a node.
 
-1. Write `agents.json` in the state directory (`~/.remote-agent/agents.json`
+1. Write `agents.json` in the state directory (`~/.agentd/agents.json`
    by default). The operator supplies the program and its flags. For jtui, its
    usage text gives this form, with the operator's model ID:
 
@@ -269,9 +269,9 @@ Tell the operator:
 Create the real tokens yourself. A token is shown once.
 
 ```bash
-bin/remote-agent token create --name laptop --scope exec
-bin/remote-agent token list
-bin/remote-agent token revoke ID
+bin/agentd token create --name laptop --scope exec
+bin/agentd token list
+bin/agentd token revoke ID
 ```
 
 Scopes are cumulative: `read`, `write`, `exec`, `admin`.
@@ -297,10 +297,10 @@ through a proxy is verified with `/healthz` and `/v1/info`.
 ## Removing a node
 
 ```bash
-systemctl --user disable --now remote-agent.service
-rm -f ~/.config/systemd/user/remote-agent.service
+systemctl --user disable --now agentd.service
+rm -f ~/.config/systemd/user/agentd.service
 systemctl --user daemon-reload
-rm -rf ~/.remote-agent
+rm -rf ~/.agentd
 ```
 
 The last command deletes every token. Remove `REPO_DIR` separately.

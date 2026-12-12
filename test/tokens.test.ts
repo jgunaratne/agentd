@@ -8,7 +8,7 @@ let directory: string;
 let path: string;
 
 beforeEach(() => {
-	directory = mkdtempSync(join(tmpdir(), "remote-agent-tokens-"));
+	directory = mkdtempSync(join(tmpdir(), "agentd-tokens-"));
 	path = join(directory, "state", "tokens.json");
 });
 

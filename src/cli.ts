@@ -6,6 +6,6 @@ main(process.argv.slice(2))
 		process.exitCode = code;
 	})
 	.catch((error: unknown) => {
-		process.stderr.write(`remote-agent: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`);
+		process.stderr.write(`agentd: ${error instanceof Error ? (error.stack ?? error.message) : String(error)}\n`);
 		process.exitCode = 1;
 	});

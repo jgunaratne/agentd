@@ -7,7 +7,7 @@ import { createPathGuard, isEnvFileName } from "../src/daemon/protect.ts";
 let root: string;
 
 beforeEach(() => {
-	root = realpathSync(mkdtempSync(join(tmpdir(), "remote-agent-protect-")));
+	root = realpathSync(mkdtempSync(join(tmpdir(), "agentd-protect-")));
 	mkdirSync(join(root, "state"));
 	mkdirSync(join(root, "project"));
 	writeFileSync(join(root, "state", "tokens.json"), "{}");

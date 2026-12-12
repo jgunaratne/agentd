@@ -11,7 +11,7 @@ let workspace: string;
 let context: ToolContext;
 
 beforeEach(() => {
-	workspace = mkdtempSync(join(tmpdir(), "remote-agent-tools-"));
+	workspace = mkdtempSync(join(tmpdir(), "agentd-tools-"));
 	context = { cwd: workspace, signal: new AbortController().signal };
 });
 
