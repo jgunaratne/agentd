@@ -309,6 +309,7 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
 <script>
 (() => {
   const MAX_UI_EVENTS = 500;
+  const TOKEN_STORAGE_KEY = "agentd_debug_token";
   let token = "";
   let paused = false;
   let timer = null;
@@ -322,8 +323,26 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
   const dot = $("dot");
   const errorBanner = $("errorBanner");
   const tokenInput = $("tokenInput");
+  const forgetBtn = $("forgetBtn");
   const pauseBtn = $("pauseBtn");
   const clearBtn = $("clearBtn");
+
+  function loadSavedToken() {
+    try {
+      return localStorage.getItem(TOKEN_STORAGE_KEY) || "";
+    } catch {
+      return "";
+    }
+  }
+
+  function saveToken(val) {
+    try {
+      if (val) localStorage.setItem(TOKEN_STORAGE_KEY, val);
+      else localStorage.removeItem(TOKEN_STORAGE_KEY);
+    } catch {
+      // Ignore storage errors (e.g. private browsing restrictions).
+    }
+  }
   const kindFilter = $("kindFilter");
   const searchInput = $("searchInput");
   const eventList = $("eventList");
@@ -584,6 +603,7 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
       $("mStatus").textContent = "error";
       setError(err.message);
       if (err.status === 401 || err.status === 403) {
+        saveToken("");
         stopPolling();
       }
     }
@@ -602,19 +622,49 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
     timer = setInterval(poll, 2000);
   }
 
-  $("authForm").addEventListener("submit", (e) => {
-    e.preventDefault();
-    const val = tokenInput.value.trim();
-    if (!val) return;
+  function connectWithToken(val) {
     token = val;
+    saveToken(val);
     paused = false;
     latestId = 0;
     events = [];
     openEventIds.clear();
+    forgetBtn.disabled = false;
     pauseBtn.disabled = false;
     pauseBtn.textContent = "Pause";
     clearBtn.disabled = false;
     startPolling();
+  }
+
+  $("authForm").addEventListener("submit", (e) => {
+    e.preventDefault();
+    const val = tokenInput.value.trim();
+    if (!val) return;
+    connectWithToken(val);
+  });
+
+  forgetBtn.addEventListener("click", () => {
+    stopPolling();
+    token = "";
+    tokenInput.value = "";
+    saveToken("");
+    paused = false;
+    latestId = 0;
+    events = [];
+    tasks = [];
+    selectedTaskId = null;
+    openEventIds.clear();
+    dot.className = "status-dot";
+    $("mStatus").textContent = "disconnected";
+    setError("");
+    forgetBtn.disabled = true;
+    pauseBtn.disabled = true;
+    pauseBtn.textContent = "Pause";
+    clearBtn.disabled = true;
+    closeTaskBtn.style.display = "none";
+    taskDetail.classList.remove("open");
+    renderTasks();
+    renderEvents();
   });
 
   pauseBtn.addEventListener("click", () => {
@@ -645,6 +695,12 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
 
   kindFilter.addEventListener("change", renderEvents);
   searchInput.addEventListener("input", renderEvents);
+
+  const saved = loadSavedToken();
+  if (saved) {
+    tokenInput.value = saved;
+    connectWithToken(saved);
+  }
 })();
 </script>
 </body>
