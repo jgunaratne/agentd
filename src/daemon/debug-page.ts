@@ -256,7 +256,7 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
   .topo-wrap {
     position: relative;
     background: radial-gradient(circle at 50% 50%, rgba(88, 166, 255, 0.06), transparent 65%), var(--bg);
-    min-height: 220px;
+    min-height: 120px;
     overflow-x: auto;
   }
   #topoSvg {
@@ -295,11 +295,6 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
     font-weight: 600;
   }
   .node-sub {
-    fill: var(--muted);
-    font-family: var(--mono);
-    font-size: 10px;
-  }
-  .edge-label {
     fill: var(--muted);
     font-family: var(--mono);
     font-size: 10px;
@@ -764,10 +759,20 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
     const recentTasks = tasks.filter((t) => t.state !== "running").slice(0, Math.max(0, 5 - runningTasks.length));
     const shownTasks = [...runningTasks, ...recentTasks].slice(0, 6);
 
-    const rowCount = Math.max(clients.length, shownTasks.length, 1);
-    const rowH = 70;
-    const padY = 24;
-    const height = Math.max(220, rowCount * rowH + padY * 2);
+    // Show at most MAX_CLIENT_ROWS callers, most recent first, always keeping the selected one.
+    const MAX_CLIENT_ROWS = 8;
+    let shownClients = clients.slice(0, MAX_CLIENT_ROWS);
+    const selectedClient = clients.find((c) => c.key === selectedClientKey);
+    if (selectedClient && !shownClients.includes(selectedClient)) {
+      shownClients = [...shownClients.slice(0, MAX_CLIENT_ROWS - 1), selectedClient];
+    }
+    const hiddenClients = clients.length - shownClients.length;
+
+    const clientRows = shownClients.length + (hiddenClients > 0 ? 1 : 0);
+    const rowCount = Math.max(clientRows, shownTasks.length, 1);
+    const rowH = 42;
+    const padY = 26;
+    const height = Math.max(120, rowCount * rowH + padY * 2);
     const width = 960;
     const centerX = 480;
     const centerY = height / 2;
@@ -775,6 +780,8 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
     topoEmpty.style.display = "none";
     topoSvg.style.display = "block";
     topoSvg.setAttribute("viewBox", "0 0 " + width + " " + height);
+    // Never draw larger than 1:1, so a wide window does not make the diagram taller.
+    topoSvg.style.maxHeight = height + "px";
     topoSvg.textContent = "";
 
     const defs = svgEl("defs");
@@ -813,17 +820,17 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
     nodesLayer.appendChild(svgEl("text", { x: width - 24, y: 18, "text-anchor": "end", class: "node-sub" }, "AGENTS & TASKS"));
 
     // Left column: connected clients
-    const clientW = 210;
-    const clientH = 54;
+    const clientW = 230;
+    const clientH = 34;
     const clientX = 24;
     if (clients.length === 0) {
       nodesLayer.appendChild(
         svgEl("text", { x: clientX + clientW / 2, y: centerY + 4, "text-anchor": "middle", class: "node-sub" }, "Waiting for client traffic…"),
       );
     } else {
-      const span = clients.length * rowH;
+      const span = clientRows * rowH;
       const startY = (height - span) / 2 + (rowH - clientH) / 2;
-      clients.forEach((c, idx) => {
+      shownClients.forEach((c, idx) => {
         const y = startY + idx * rowH;
         const cy = y + clientH / 2;
         const isActive = now - c.lastAt < 30_000;
@@ -832,7 +839,7 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
         const stroke = isErr ? "#f85149" : isWarn ? "#d29922" : isActive ? "#3fb950" : "#484f58";
         const marker = isErr ? "url(#arrow-err)" : isWarn ? "url(#arrow-warn)" : isActive ? "url(#arrow-ok)" : "url(#arrow-muted)";
         const x1 = clientX + clientW;
-        const x2 = centerX - 96;
+        const x2 = centerX - 82;
         const midX = (x1 + x2) / 2;
         const pathD = "M " + x1 + " " + cy + " C " + midX + " " + cy + ", " + midX + " " + centerY + ", " + x2 + " " + centerY;
         const strokeWidth = Math.min(3.2, 1.4 + Math.log10(c.count + 1));
@@ -847,17 +854,6 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
           class: isActive ? "edge-active" : "",
         });
         edgesLayer.appendChild(edge);
-
-        // Edge label near client side
-        const labelX = x1 + (x2 - x1) * 0.42;
-        const labelY = cy + (centerY - cy) * 0.36 - 6;
-        edgesLayer.appendChild(
-          svgEl(
-            "text",
-            { x: labelX, y: labelY, "text-anchor": "middle", class: "edge-label" },
-            truncateLabel(c.lastAction + " (" + c.count + ")", 24),
-          ),
-        );
 
         // Animated packet dot if fresh traffic just arrived for this client
         if (freshKeys.has(c.key)) {
@@ -877,42 +873,60 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
           renderTopology();
           renderEvents();
         };
+        const ips = [...c.addresses].join(", ");
+        g.appendChild(
+          svgEl(
+            "title",
+            {},
+            c.name + " [" + c.scope + "]\\n" + ips + "\\nlast: " + c.lastAction + " (" + c.lastStatus + ")\\n" +
+              c.count + " requests, " + c.errors + " errors",
+          ),
+        );
         g.appendChild(
           svgEl("rect", {
             x: clientX,
             y,
             width: clientW,
             height: clientH,
-            rx: 8,
+            rx: 6,
             fill: "#161b22",
             stroke: selectedClientKey === c.key ? "#58a6ff" : stroke,
             "stroke-width": selectedClientKey === c.key ? 2.2 : 1.4,
             class: "node-box",
           }),
         );
-        g.appendChild(svgEl("circle", { cx: clientX + 14, cy: y + 19, r: 4.5, fill: stroke }));
+        g.appendChild(svgEl("circle", { cx: clientX + 11, cy: y + 11, r: 3.5, fill: stroke }));
         g.appendChild(
           svgEl(
             "text",
-            { x: clientX + 26, y: y + 23, class: "node-title" },
-            truncateLabel(c.name + " [" + c.scope + "]", 20),
+            { x: clientX + 20, y: y + 14, class: "node-title" },
+            truncateLabel(c.name === "anon" ? "anon " + ips : c.name + " [" + c.scope + "]", 24),
           ),
         );
-        const ips = [...c.addresses].join(", ");
         g.appendChild(
           svgEl(
             "text",
-            { x: clientX + 14, y: y + 41, class: "node-sub" },
-            truncateLabel(ips + " · " + fmtAgo(c.lastAt), 27),
+            { x: clientX + 20, y: y + 27, class: "node-sub" },
+            truncateLabel(c.count + " req · " + c.lastAction + " · " + fmtAgo(c.lastAt), 34),
           ),
         );
         nodesLayer.appendChild(g);
       });
+      if (hiddenClients > 0) {
+        const y = startY + shownClients.length * rowH;
+        nodesLayer.appendChild(
+          svgEl(
+            "text",
+            { x: clientX + 20, y: y + 20, class: "node-sub" },
+            "+" + hiddenClients + " more caller" + (hiddenClients === 1 ? "" : "s") + " (see activity log)",
+          ),
+        );
+      }
     }
 
     // Center hub: this node
-    const hubW = 186;
-    const hubH = 76;
+    const hubW = 164;
+    const hubH = 56;
     const hubX = centerX - hubW / 2;
     const hubY = centerY - hubH / 2;
     const hubStroke = runningTasks.length > 0 ? "#58a6ff" : "#3fb950";
@@ -929,21 +943,21 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
         "stroke-width": 2,
       }),
     );
-    hubG.appendChild(svgEl("circle", { cx: hubX + 18, cy: hubY + 24, r: 5, fill: hubStroke }));
+    hubG.appendChild(svgEl("circle", { cx: hubX + 14, cy: hubY + 15, r: 4, fill: hubStroke }));
     hubG.appendChild(
-      svgEl("text", { x: hubX + 30, y: hubY + 28, class: "node-title" }, truncateLabel(nodeInfo.name, 16)),
+      svgEl("text", { x: hubX + 24, y: hubY + 19, class: "node-title" }, truncateLabel(nodeInfo.name, 16)),
     );
     hubG.appendChild(
       svgEl(
         "text",
-        { x: hubX + 18, y: hubY + 47, class: "node-sub" },
-        nodeInfo.platform + "/" + nodeInfo.arch + " · v" + nodeInfo.version,
+        { x: hubX + 14, y: hubY + 34, class: "node-sub" },
+        truncateLabel(nodeInfo.platform + "/" + nodeInfo.arch + " · v" + nodeInfo.version, 24),
       ),
     );
     hubG.appendChild(
       svgEl(
         "text",
-        { x: hubX + 18, y: hubY + 63, class: "node-sub" },
+        { x: hubX + 14, y: hubY + 48, class: "node-sub" },
         events.length + " req · " + runningTasks.length + " running",
       ),
     );
@@ -951,7 +965,7 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
 
     // Right column: agents & tasks
     const taskW = 210;
-    const taskH = 54;
+    const taskH = 34;
     const taskX = width - 24 - taskW;
     if (shownTasks.length === 0) {
       nodesLayer.appendChild(
@@ -995,26 +1009,27 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
             y,
             width: taskW,
             height: taskH,
-            rx: 8,
+            rx: 6,
             fill: "#161b22",
             stroke,
             "stroke-width": isRunning ? 1.8 : 1.2,
             class: "node-box",
           }),
         );
-        g.appendChild(svgEl("circle", { cx: taskX + 14, cy: y + 19, r: 4.5, fill: stroke }));
+        g.appendChild(svgEl("title", {}, isAgent ? t.command : "bash: " + t.command));
+        g.appendChild(svgEl("circle", { cx: taskX + 11, cy: y + 11, r: 3.5, fill: stroke }));
         g.appendChild(
           svgEl(
             "text",
-            { x: taskX + 26, y: y + 23, class: "node-title" },
-            truncateLabel(isAgent ? t.command : "bash: " + t.command, 20),
+            { x: taskX + 20, y: y + 14, class: "node-title" },
+            truncateLabel(isAgent ? t.command : "bash: " + t.command, 22),
           ),
         );
         const stateText = t.state === "exited" ? "exit " + t.exitCode : t.state;
         g.appendChild(
           svgEl(
             "text",
-            { x: taskX + 14, y: y + 41, class: "node-sub" },
+            { x: taskX + 20, y: y + 27, class: "node-sub" },
             stateText + " · " + fmtAgo(t.startedAt),
           ),
         );
