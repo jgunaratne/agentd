@@ -3,6 +3,7 @@ export type {
 	ClientOptions,
 	FollowOptions,
 	NodeInfo,
+	ReviseOptions,
 	StartOptions,
 	TaskReadOptions,
 	ToolDescriptor,

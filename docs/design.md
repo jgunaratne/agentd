@@ -4,7 +4,7 @@
 
 Built and tested: the file and search tools, the token store, the task manager,
 agent runs, protection of env files and node state, the JSON API, the web debug
-view, the client library and the `agentd remote` commands.
+view, the client library, the `agentd remote` commands and self-revision.
 Everything marked **planned** below does not exist yet. That includes TLS in
 the daemon itself: a node listens on a loopback address over plain HTTP, and
 other computers reach it through a TLS reverse proxy or an SSH tunnel.
@@ -88,10 +88,11 @@ One package with no runtime dependency outside Node's standard library.
 | `src/daemon/env-file.ts` | Reads the env file whose variables agent runs receive | built |
 | `src/daemon/protect.ts` | Keeps the file tools away from env files and node state | built |
 | `src/daemon/events.ts`, `src/daemon/debug-page.ts` | Recent requests in memory, and the page that shows them | built |
+| `src/daemon/revisions.ts` | Self-revision: working copy, checks, staging, and settling after a restart | built |
 | `src/client/client.ts` | Calls a node over HTTP and follows tasks to the end | built |
 | `src/client/tools.ts` | A node's tools in the shape an agent loop expects | built |
 | `src/main.ts`, `src/cli.ts` | `serve`, `token` and `remote` commands | built |
-| `bin/agentd` | Launcher for the compiled CLI | built |
+| `bin/agentd` | Launcher for the compiled CLI. For `serve`, swaps in a revised build on trial and rolls it back | built |
 
 The sources are TypeScript and are compiled with `tsc` into `dist/`, which is
 plain JavaScript with no native modules. A node needs Node and that folder.
@@ -259,26 +260,48 @@ themselves.
   nested run increases it, and a node refuses a run beyond the limit, so agents
   cannot start each other in an endless loop across machines.
 
-## Self-improvement (planned)
+## Self-revision
 
-A caller can ask a node to revise its own code.
+A caller with an admin token can ask a node to change its own code:
+`POST /v1/revisions` with an instruction, or `agentd remote revise` from
+another machine.
 
-- The node starts a coding agent on its own source tree with the caller's
-  instruction. The agent is one of the node's configured agents, jtui in the
-  first version, and it gets its key from the node's env file. No model is
-  named in the code.
-- The agent works on a copy of the tree, not on the code that is running.
-- The node runs the checks, the tests and the build on that copy. A revision
-  that fails any of them is discarded.
-- When all three pass, the node applies the revision on its own. It does not
-  wait for approval. The caller receives the diff and the results.
-- Applying keeps the previous build. The node restarts into the new one,
-  checks its own health, and returns to the previous build if that check
-  fails.
-- A request needs admin scope and is recorded with its instruction, its diff
-  and its results.
+1. The node refuses if its source tree has uncommitted changes, or if another
+   revision is in progress.
+2. It makes a working copy of the source at the current commit, outside the
+   repository, and starts one of its configured agents there with the
+   instruction. The agent gets its key from the node's env file, as in any
+   agent run. No model is named in the code.
+3. In that copy the node runs `npm run check`, `npm test` and `npm run build`.
+   If the agent changed nothing, or any command fails, the revision ends and
+   nothing is applied.
+4. The node commits the change in the copy, stages the copy's build beside the
+   running one, and exits with a code that asks for a restart.
+5. The launcher, `bin/agentd`, swaps the staged build in and starts it on
+   trial. The new node confirms by removing a marker once it is listening. If
+   it exits first, or does not confirm within 30 seconds, the launcher puts the
+   previous build back and starts that.
+6. Only a confirmed node moves the source tree forward to the new commit. After
+   a rollback the source tree is unchanged.
 
-This depends on agent runs.
+The revision applies on its own once the checks pass; nobody approves the
+diff first. The caller reads the outcome, each step's output and the diff from
+`GET /v1/revisions/:id`. A record ends as `applied`, `no_changes`, `failed` or
+`rolled_back`.
+
+Self-revision is available only when the node runs from a git checkout and was
+started with `bin/agentd serve`, because the launcher is what makes the restart
+and the rollback possible.
+
+Known limits:
+
+- "Up" means the node is listening. A revision that starts but misbehaves
+  afterwards is not rolled back.
+- The new commit is local. Nothing pushes it.
+- The launcher itself is not on trial. A revision that changes `bin/agentd`
+  takes effect the next time the service is restarted.
+- Tried with stand-in agents: one harmless change that applied, and one build
+  that could not start and was rolled back. Not yet tried with a real agent.
 
 ## Interfaces
 
@@ -293,6 +316,8 @@ This depends on agent runs.
 | `DELETE /v1/tasks/:id` | exec | Kill a command | built |
 | `GET /v1/agents` | exec | List the agents this node can start | built |
 | `POST /v1/agents/:name/runs` | exec | Start an agent with a prompt. Read it through the task routes | built |
+| `POST /v1/revisions` | admin | Ask the node to revise its own code | built |
+| `GET /v1/revisions`, `GET /v1/revisions/:id` | admin | List revisions, or read one with its steps and diff | built |
 | Peer and message routes | exec | See the sections above | planned |
 | `POST /mcp` | token | MCP JSON-RPC, stateless | planned |
 | `GET /debug` | none for the page | Web debug view | built |
@@ -326,7 +351,7 @@ This is remote command execution by design.
 | Manipulated agent with exec scope | Not prevented. Exec scope equals a shell for that account | accepted |
 | Debug view exposes file content | Admin scope only, memory only, bounded, can be disabled | planned |
 | Prompt text runs commands or picks the program | The prompt is one argument with no shell, and the program comes from the node's own file | built |
-| A self-made revision breaks or weakens the node | Revisions are made on a copy and must pass checks, tests and build. The previous build is kept, and a failed health check restores it | planned |
+| A self-made revision breaks or weakens the node | Revisions are made on a copy and must pass checks, tests and build. The previous build is kept and is restored if the new one does not come up. A change that passes the checks and starts, but weakens the node, is not caught | built, with that limit |
 | Secrets in files, such as a `.env` with an API key | The file tools refuse env files and the node's state directory. Shell commands and agents are not restricted, so exec scope can still read them | built, with that limit |
 
 ## Running what exists

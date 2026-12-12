@@ -1,8 +1,10 @@
+import type { RevisionRecord, RevisionStep } from "../daemon/revisions.ts";
 import type { TaskSnapshot, TaskSummary } from "../daemon/tasks.ts";
 import type { JsonSchema, ToolOutput, ToolScope } from "../tools/index.ts";
 
 const DEFAULT_START_WAIT_MS = 1000;
 const DEFAULT_POLL_WAIT_MS = 2000;
+const DEFAULT_REVISE_TIMEOUT_MS = 60 * 60 * 1000;
 
 export interface ClientOptions {
 	/** Base URL of the node, for example https://host.example. */
@@ -57,6 +59,15 @@ export interface FollowOptions {
 	signal?: AbortSignal;
 	/** How long each poll may wait on the node. Output arrives at this pace. */
 	pollWaitMs?: number;
+}
+
+export interface ReviseOptions {
+	/** Which of the node's agents edits the code. Needed when it has more than one. */
+	agent?: string;
+	onState?: (state: RevisionRecord["state"]) => void;
+	onStep?: (step: RevisionStep) => void;
+	pollMs?: number;
+	timeoutMs?: number;
 }
 
 /** The node refused a request, answered with something unexpected, or could not be reached. */
@@ -185,6 +196,53 @@ export class AgentdClient {
 		follow: FollowOptions = {},
 	): Promise<TaskSnapshot> {
 		return this.follow(await this.startAgent(name, prompt, start), follow);
+	}
+
+	/** Ask the node to revise its own code. The answer says `running`; read it with `readRevision`. */
+	startRevision(instruction: string, agent?: string): Promise<RevisionRecord> {
+		return this.request("POST", "/v1/revisions", { instruction, agent });
+	}
+
+	readRevision(id: string): Promise<RevisionRecord> {
+		return this.request("GET", `/v1/revisions/${encodeURIComponent(id)}`);
+	}
+
+	/** Revisions on the node, oldest first, without their diffs and step output. */
+	async listRevisions(): Promise<RevisionRecord[]> {
+		const reply = await this.request<{ revisions: RevisionRecord[] }>("GET", "/v1/revisions");
+		return reply.revisions;
+	}
+
+	/**
+	 * Ask the node to revise its own code and wait for the outcome. The node
+	 * restarts while it applies a revision, so being unreachable for a moment
+	 * is expected and not an error.
+	 */
+	async revise(instruction: string, options: ReviseOptions = {}): Promise<RevisionRecord> {
+		const deadline = Date.now() + (options.timeoutMs ?? DEFAULT_REVISE_TIMEOUT_MS);
+		let record = await this.startRevision(instruction, options.agent);
+		let reported = 0;
+		let lastState: string | undefined;
+		for (;;) {
+			for (const step of record.steps.slice(reported)) options.onStep?.(step);
+			reported = record.steps.length;
+			if (record.state !== lastState) {
+				lastState = record.state;
+				options.onState?.(record.state);
+			}
+			if (record.state !== "running" && record.state !== "restarting") return record;
+			if (Date.now() > deadline) {
+				throw new AgentdError(0, "timeout", `Revision ${record.id} did not finish in time. It may still be running.`);
+			}
+			await new Promise((resolve) => setTimeout(resolve, options.pollMs ?? DEFAULT_POLL_WAIT_MS));
+			try {
+				record = await this.readRevision(record.id);
+			} catch (error) {
+				const restarting =
+					error instanceof AgentdError && (error.code === "unreachable" || error.code === "bad_response");
+				if (!restarting) throw error;
+			}
+		}
 	}
 
 	private async request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {

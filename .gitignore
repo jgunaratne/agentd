@@ -1,4 +1,4 @@
-node_modules/
+node_modules
 dist/
 dist.prev/
 *.tsbuildinfo
@@ -9,3 +9,7 @@ dist.prev/
 !.env.example
 .token
 .jtui/
+dist.next/
+dist.bad/
+.revision-trial
+.revision-rolled-back

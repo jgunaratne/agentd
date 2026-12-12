@@ -5,6 +5,7 @@ import { FILE_TOOLS, type JsonSchema, type PathGuard, type ToolScope } from "../
 import { AgentConfigError, type AgentDefinition, buildArgv, loadAgents, MAX_PROMPT_CHARS } from "./agents.ts";
 import { DEBUG_PAGE_HTML } from "./debug-page.ts";
 import { type EventCaller, type EventKind, EventLog } from "./events.ts";
+import { RevisionBusyError, type RevisionManager } from "./revisions.ts";
 import { TaskLimitError, type TaskManager, type TaskSnapshot } from "./tasks.ts";
 import { type Scope, scopeAllows, type TokenRecord, type TokenStore } from "./tokens.ts";
 
@@ -38,6 +39,8 @@ export interface DaemonOptions {
 	guard?: PathGuard;
 	/** In-memory log of recent requests for /debug. Pass false to disable /debug. */
 	eventLog?: EventLog | false;
+	/** Lets callers ask the node to revise its own code. Absent when the node cannot restart itself. */
+	revisions?: RevisionManager;
 }
 
 export interface ListenOptions extends DaemonOptions {
@@ -478,6 +481,61 @@ export function createRequestHandler(
 				);
 				await options.tasks.wait(started.id, clampNumber(body.wait_ms, 0, 0, MAX_WAIT_MS));
 				replyJson(response, audit, 200, options.tasks.snapshot(started.id));
+				return;
+			}
+		}
+
+		if (resource === "revisions") {
+			requireScope(caller, "admin");
+			const revisions = options.revisions;
+			if (!revisions) {
+				throw new HttpError(
+					409,
+					"not_available",
+					"This node cannot revise itself. It must run from a git checkout and be started with `bin/agentd serve`.",
+				);
+			}
+			if (method === "GET" && segments.length === 2) {
+				audit.action = "revision:list";
+				const summaries = revisions.list().map(({ diff: _diff, steps: _steps, ...summary }) => summary);
+				replyJson(response, audit, 200, { revisions: summaries });
+				return;
+			}
+			if (method === "GET" && id !== undefined && segments.length === 3) {
+				audit.action = `revision:read:${id}`;
+				const record = revisions.get(id);
+				if (!record) throw new HttpError(404, "unknown_revision", `No revision with id "${id}".`);
+				replyJson(response, audit, 200, record);
+				return;
+			}
+			if (method === "POST" && segments.length === 2) {
+				audit.action = "revision:start";
+				const body = await readJson(request, maxBodyBytes);
+				audit.request = body;
+				const instruction = body.instruction;
+				if (typeof instruction !== "string" || instruction.trim().length === 0) {
+					throw new HttpError(400, "bad_args", "instruction must be a non-empty string.");
+				}
+				if (instruction.length > MAX_PROMPT_CHARS || instruction.includes("\0")) {
+					throw new HttpError(
+						400,
+						"bad_args",
+						`instruction must be at most ${MAX_PROMPT_CHARS} characters, with no NUL.`,
+					);
+				}
+				const agents = agentsOnThisNode();
+				const wanted = typeof body.agent === "string" ? body.agent : undefined;
+				const agent = wanted ? agents.find((candidate) => candidate.name === wanted) : agents[0];
+				if (!agent || (!wanted && agents.length !== 1)) {
+					const names = agents.map((candidate) => candidate.name).join(", ") || "none";
+					throw new HttpError(400, "bad_args", `Name the agent to use in "agent". This node has: ${names}.`);
+				}
+				try {
+					replyJson(response, audit, 202, await revisions.start(instruction, agent));
+				} catch (error) {
+					if (error instanceof RevisionBusyError) throw new HttpError(409, "busy", error.message);
+					throw error;
+				}
 				return;
 			}
 		}

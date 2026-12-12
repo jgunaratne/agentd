@@ -1,5 +1,10 @@
 #!/usr/bin/env bash
-# Run the compiled agentd CLI from any directory, including through a symlink.
+# Runs the compiled agentd CLI from any directory, including through a symlink.
+#
+# For `serve` it also supervises the node. When a self-revision has staged a
+# new build in dist.next, the launcher swaps it in and starts it on trial. If
+# the new build exits or does not confirm that it is up, the launcher puts the
+# previous build back and starts that instead.
 set -euo pipefail
 
 SOURCE="${BASH_SOURCE[0]}"
@@ -17,4 +22,66 @@ if [ ! -f "$ROOT/dist/cli.js" ]; then
   echo "agentd: not built yet. Run 'npm install && npm run build' in $ROOT." >&2
   exit 1
 fi
-exec node "$ROOT/dist/cli.js" "$@"
+if [ "${1:-}" != "serve" ]; then
+  exec node "$ROOT/dist/cli.js" "$@"
+fi
+
+# These names and the exit code are shared with src/daemon/revisions.ts.
+STAGED="$ROOT/dist.next"
+TRIAL="$ROOT/.revision-trial"
+ROLLBACK_NOTE="$ROOT/.revision-rolled-back"
+RESTART_EXIT_CODE=75
+TRIAL_SECONDS="${AGENTD_TRIAL_SECONDS:-30}"
+
+child=0
+stopping=0
+trap 'stopping=1; if [ "$child" != 0 ]; then kill -TERM "$child" 2>/dev/null || true; fi' TERM INT
+
+while true; do
+  if [ -d "$STAGED" ]; then
+    rm -rf "$ROOT/dist.prev"
+    mv "$ROOT/dist" "$ROOT/dist.prev"
+    mv "$STAGED" "$ROOT/dist"
+    : > "$TRIAL"
+    echo "agentd: starting a revised build on trial" >&2
+  fi
+
+  AGENTD_TRIAL_FILE="$TRIAL" node "$ROOT/dist/cli.js" "$@" &
+  child=$!
+
+  if [ -f "$TRIAL" ]; then
+    # The node removes the marker once it is listening.
+    ticks=0
+    while [ -f "$TRIAL" ] && [ "$stopping" = 0 ] && kill -0 "$child" 2>/dev/null && [ "$ticks" -lt "$((TRIAL_SECONDS * 5))" ]; do
+      sleep 0.2 || true
+      ticks=$((ticks + 1))
+    done
+    if [ -f "$TRIAL" ] && [ "$stopping" = 0 ]; then
+      if kill -0 "$child" 2>/dev/null; then reason="the revised build did not come up within ${TRIAL_SECONDS} seconds"; else reason="the revised build exited at once"; fi
+      kill -KILL "$child" 2>/dev/null || true
+      wait "$child" 2>/dev/null || true
+      echo "agentd: $reason; restoring the previous build" >&2
+      rm -rf "$ROOT/dist.bad"
+      mv "$ROOT/dist" "$ROOT/dist.bad"
+      mv "$ROOT/dist.prev" "$ROOT/dist"
+      printf '%s' "$reason" > "$ROLLBACK_NOTE"
+      rm -f "$TRIAL"
+      child=0
+      continue
+    fi
+  fi
+
+  code=0
+  wait "$child" || code=$?
+  # A trapped signal interrupts wait; keep waiting until the node is gone.
+  while kill -0 "$child" 2>/dev/null; do
+    code=0
+    wait "$child" || code=$?
+  done
+  child=0
+  rm -f "$TRIAL"
+  if [ "$stopping" = 0 ] && [ "$code" = "$RESTART_EXIT_CODE" ]; then
+    continue
+  fi
+  exit "$code"
+done

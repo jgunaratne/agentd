@@ -1,4 +1,4 @@
-import { existsSync, readFileSync } from "node:fs";
+import { existsSync, readFileSync, rmSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
@@ -7,6 +7,7 @@ import { loadEnvFile } from "./daemon/env-file.ts";
 import { EventLog } from "./daemon/events.ts";
 import { isLoopbackHost, startDaemon } from "./daemon/http.ts";
 import { createPathGuard } from "./daemon/protect.ts";
+import { RESTART_EXIT_CODE, RevisionManager } from "./daemon/revisions.ts";
 import type { TaskSnapshot } from "./daemon/tasks.ts";
 import { TaskManager } from "./daemon/tasks.ts";
 import { isScope, SCOPES, TokenStore } from "./daemon/tokens.ts";
@@ -45,11 +46,16 @@ Usage:
   agentd remote exec "COMMAND" [--cwd DIR] [--timeout-ms N]
   agentd remote agent NAME "PROMPT" [--cwd DIR] [--timeout-ms N]
   agentd remote tool NAME 'JSON_ARGS' [--cwd DIR]
+  agentd remote revise "INSTRUCTION" [--agent NAME]
 
 Remote commands call another node. They need its address in --url or
 $AGENTD_URL, and a token in --token-file, $AGENTD_TOKEN_FILE or $AGENTD_TOKEN.
 --cwd names a directory on that node. exec and agent print output as it
 arrives and exit with the remote exit code.
+
+revise asks the other node to change its own code: an agent there edits a
+copy, the node checks, tests and builds it, then restarts into the new build
+and puts the old one back if that fails. It needs an admin token.
 
 Every command accepts --state-dir DIR. The state directory defaults to
 $AGENTD_HOME, then ~/.agentd. A node set up under the earlier name keeps using
@@ -189,6 +195,29 @@ async function serve(parsed: Parsed, output: Output): Promise<number> {
 	const agentEnv = loadEnvFile(envFile);
 	const clientAddressHeader = parsed.flags.get("client-address-header")?.toLowerCase();
 	const eventLog = parsed.switches.has("no-debug") ? false : new EventLog();
+
+	let exitCode = 0;
+	let stop: () => void = () => {};
+	const stopped = new Promise<void>((resolveStop) => {
+		stop = resolveStop;
+	});
+	// The launcher sets this when it supervises the node. Only then can the node
+	// restart into a new build and be rolled back, so only then may it revise itself.
+	const trialFile = process.env.AGENTD_TRIAL_FILE;
+	const revisions =
+		trialFile && existsSync(join(INSTALL_ROOT, ".git"))
+			? new RevisionManager({
+					sourceDir: INSTALL_ROOT,
+					directory: join(state, "revisions"),
+					tasks,
+					agentEnv,
+					requestRestart: () => {
+						exitCode = RESTART_EXIT_CODE;
+						stop();
+					},
+				})
+			: undefined;
+
 	const daemon = await startDaemon({
 		name,
 		version: VERSION,
@@ -200,26 +229,32 @@ async function serve(parsed: Parsed, output: Output): Promise<number> {
 		agentEnv,
 		guard: createPathGuard({ envFile, stateDirectory: state }),
 		eventLog,
+		revisions,
 		host,
 		port,
 	});
 	output.out(`agentd node "${name}" listening on ${daemon.url}\n`);
+	// Listening is the proof the launcher waits for before it keeps a new build.
+	if (trialFile) rmSync(trialFile, { force: true });
+	if (revisions) {
+		await revisions.resume();
+		output.out("Self-revision is available.\n");
+	}
 	const variables = Object.keys(agentEnv).length;
 	if (variables > 0) output.out(`Agent runs receive ${variables} variable(s) from ${envFile}\n`);
 	if (tokens.list().length === 0) {
 		output.err("No tokens exist yet. Create one with: agentd token create --name NAME --scope exec\n");
 	}
 
-	await new Promise<void>((stop) => {
-		process.once("SIGINT", () => stop());
-		process.once("SIGTERM", () => stop());
-	});
+	process.once("SIGINT", stop);
+	process.once("SIGTERM", stop);
+	await stopped;
 	tasks.dispose();
 	await daemon.close();
-	return 0;
+	return exitCode;
 }
 
-const REMOTE_ACTIONS = ["info", "agents", "exec", "agent", "tool"];
+const REMOTE_ACTIONS = ["info", "agents", "exec", "agent", "tool", "revise"];
 
 function connect(parsed: Parsed): AgentdClient {
 	const baseUrl = parsed.flags.get("url") ?? process.env.AGENTD_URL;
@@ -262,6 +297,7 @@ async function remote(parsed: Parsed, output: Output): Promise<number> {
 	if (action === "exec" && !first) throw new UsageError('remote exec needs a command, as one argument: "COMMAND".');
 	if (action === "agent" && (!first || !second)) throw new UsageError('remote agent needs NAME and "PROMPT".');
 	if (action === "tool" && !first) throw new UsageError("remote tool needs a tool name.");
+	if (action === "revise" && !first) throw new UsageError('remote revise needs an instruction: "INSTRUCTION".');
 	let toolArgs: Record<string, unknown> = {};
 	if (action === "tool" && second !== undefined) {
 		let parsedArgs: unknown;
@@ -299,6 +335,20 @@ async function remote(parsed: Parsed, output: Output): Promise<number> {
 		}
 		if (action === "exec") return exitStatus(await client.run(first ?? "", start, follow));
 		if (action === "agent") return exitStatus(await client.runAgent(first ?? "", second ?? "", start, follow));
+		if (action === "revise") {
+			const final = await client.revise(first ?? "", {
+				agent: parsed.flags.get("agent"),
+				onState: (state) => output.out(`${state}\n`),
+				onStep: (step) => {
+					const mark = step.state === "exited" && step.exitCode === 0 ? "ok  " : "FAIL";
+					output.out(`  ${mark} ${step.name} (${Math.round(step.durationMs / 1000)}s)\n`);
+					if (mark === "FAIL" && step.output) output.err(`${step.output}\n`);
+				},
+			});
+			if (final.commit) output.out(`commit ${final.commit.slice(0, 7)}\n`);
+			if (final.reason) output.err(`${final.reason}\n`);
+			return final.state === "applied" || final.state === "no_changes" ? 0 : 1;
+		}
 
 		const result = await client.tool(first ?? "", toolArgs, start.cwd);
 		const parts =

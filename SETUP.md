@@ -319,6 +319,18 @@ with the remote exit code. Ctrl-C kills the remote task.
 These commands were run from x86-64 Linux against a node behind a TLS reverse
 proxy. An agent run calls a model on the node's key.
 
+## Asking a node to revise its own code
+
+`agentd remote revise "INSTRUCTION"` asks the node to change its own source.
+It needs an admin token. One of the node's agents edits a copy, the node runs
+check, tests and build on it, then restarts into the new build and puts the old
+one back if the new one does not come up. Add `--agent NAME` when the node has
+more than one agent.
+
+This works only on a node that runs from a git checkout with a clean working
+tree and was started with `bin/agentd serve`. It calls a model on the node's
+key, and it leaves a new local commit that nothing pushes.
+
 ## Removing a node
 
 ```bash
