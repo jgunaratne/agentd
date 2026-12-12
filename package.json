@@ -1,0 +1,25 @@
+{
+	"name": "remote-agent",
+	"private": true,
+	"type": "module",
+	"version": "0.1.0",
+	"description": "A harness that lets coding agents work on other computers over HTTPS",
+	"license": "MIT",
+	"bin": {
+		"remote-agent": "./bin/remote-agent"
+	},
+	"scripts": {
+		"build": "tsc -p tsconfig.build.json",
+		"check": "biome check --write --error-on-warnings . && tsc --noEmit",
+		"test": "vitest --run"
+	},
+	"devDependencies": {
+		"@biomejs/biome": "2.5.5",
+		"@types/node": "26.1.2",
+		"typescript": "5.9.3",
+		"vitest": "4.1.10"
+	},
+	"engines": {
+		"node": ">=22.19.0"
+	}
+}

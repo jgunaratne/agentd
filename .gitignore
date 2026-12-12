@@ -1,0 +1,11 @@
+node_modules/
+dist/
+dist.prev/
+*.tsbuildinfo
+.DS_Store
+*.log
+.env
+.env.*
+!.env.example
+.token
+.jtui/
