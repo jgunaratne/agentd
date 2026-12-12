@@ -5,6 +5,7 @@ import { FILE_TOOLS, type JsonSchema, type PathGuard, type ToolScope } from "../
 import { AgentConfigError, type AgentDefinition, buildArgv, loadAgents, MAX_PROMPT_CHARS } from "./agents.ts";
 import { DEBUG_PAGE_HTML } from "./debug-page.ts";
 import { type EventCaller, type EventKind, EventLog } from "./events.ts";
+import { createMcpHandler } from "./mcp.ts";
 import { RevisionBusyError, type RevisionManager } from "./revisions.ts";
 import { TaskLimitError, type TaskManager, type TaskSnapshot } from "./tasks.ts";
 import { type Scope, scopeAllows, type TokenRecord, type TokenStore } from "./tokens.ts";
@@ -236,6 +237,16 @@ export function createRequestHandler(
 		return typeof value === "string" && value.length > 0 ? resolve(options.defaultCwd, value) : options.defaultCwd;
 	}
 
+	const mcp = createMcpHandler({
+		name: options.name,
+		version: options.version,
+		defaultCwd: options.defaultCwd,
+		tasks: options.tasks,
+		guard: options.guard,
+		agents: () => (options.agentsPath === undefined ? [] : loadAgents(options.agentsPath)),
+		agentEnv: options.agentEnv,
+	});
+
 	function startTask(start: () => TaskSnapshot): TaskSnapshot {
 		try {
 			return start();
@@ -323,6 +334,41 @@ export function createRequestHandler(
 				"cache-control": "no-store",
 			});
 			response.end(DEBUG_PAGE_HTML);
+			return;
+		}
+		if (url.pathname === "/mcp") {
+			audit.action = "mcp";
+			if (method !== "POST") {
+				throw new HttpError(
+					405,
+					"method_not_allowed",
+					"The MCP endpoint takes POST only. It keeps no session and opens no stream.",
+				);
+			}
+			let mcpCaller: TokenRecord;
+			try {
+				mcpCaller = authenticate(request);
+			} catch (error) {
+				audit.kind = "auth";
+				audit.action = "auth:failed";
+				throw error;
+			}
+			audit.caller = { id: mcpCaller.id, name: mcpCaller.name, scope: mcpCaller.scope };
+			const message = await readJson(request, maxBodyBytes);
+			audit.request = message;
+			if (typeof message.method === "string") audit.action = `mcp:${message.method}`;
+			const controller = new AbortController();
+			response.on("close", () => {
+				if (!response.writableEnded) controller.abort();
+			});
+			const reply = await mcp(message, mcpCaller.scope, controller.signal);
+			if (reply.body === undefined) {
+				recordAudit(audit, reply.status);
+				response.writeHead(reply.status, { "cache-control": "no-store" });
+				response.end();
+				return;
+			}
+			replyJson(response, audit, reply.status, reply.body);
 			return;
 		}
 		if (segments[0] !== "v1") throw new HttpError(404, "not_found", "No such route.");

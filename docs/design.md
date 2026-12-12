@@ -4,7 +4,7 @@
 
 Built and tested: the file and search tools, the token store, the task manager,
 agent runs, protection of env files and node state, the JSON API, the web debug
-view, the client library, the `agentd remote` commands and self-revision.
+view, the client library, the `agentd remote` commands, self-revision and the MCP endpoint.
 Everything marked **planned** below does not exist yet. That includes TLS in
 the daemon itself: a node listens on a loopback address over plain HTTP, and
 other computers reach it through a TLS reverse proxy or an SSH tunnel.
@@ -88,6 +88,7 @@ One package with no runtime dependency outside Node's standard library.
 | `src/daemon/env-file.ts` | Reads the env file whose variables agent runs receive | built |
 | `src/daemon/protect.ts` | Keeps the file tools away from env files and node state | built |
 | `src/daemon/events.ts`, `src/daemon/debug-page.ts` | Recent requests in memory, and the page that shows them | built |
+| `src/daemon/mcp.ts` | The MCP endpoint: the node's tools for any MCP client | built |
 | `src/daemon/revisions.ts` | Self-revision: working copy, checks, staging, and settling after a restart | built |
 | `src/client/client.ts` | Calls a node over HTTP and follows tasks to the end | built |
 | `src/client/tools.ts` | A node's tools in the shape an agent loop expects | built |
@@ -319,12 +320,58 @@ Known limits:
 | `POST /v1/revisions` | admin | Ask the node to revise its own code | built |
 | `GET /v1/revisions`, `GET /v1/revisions/:id` | admin | List revisions, or read one with its steps and diff | built |
 | Peer and message routes | exec | See the sections above | planned |
-| `POST /mcp` | token | MCP JSON-RPC, stateless | planned |
+| `POST /mcp` | token | MCP JSON-RPC, stateless | built |
 | `GET /debug` | none for the page | Web debug view | built |
 | `GET`, `DELETE /v1/debug/events` | admin | The view's data: recent requests, and clearing them | built |
 
 Request fields use the tools' naming (`timeout_ms`, `wait_ms`). Task snapshots
 use camelCase (`exitCode`, `nextStdoutOffset`).
+
+## MCP endpoint
+
+`POST /mcp` speaks the Model Context Protocol, so an agent that supports MCP
+over HTTP can use a node without any code from this repository. It needs the
+same bearer token as every other route.
+
+- **Stateless.** There is no session and no event stream. Each POST carries one
+  JSON-RPC request and gets one JSON answer, so a restart or a dropped
+  connection leaves nothing to repair. `GET` is refused with 405.
+- **Methods.** `initialize`, `ping`, `tools/list` and `tools/call`.
+  Notifications are accepted and ignored. There are no resources or prompts.
+- **Tools.** The six file tools under their usual names, then `bash`,
+  `task_read`, `task_kill` and `agent_start`. A tool above the token's scope is
+  left out of the list, and calling it returns an error result.
+- **Long commands.** `bash` waits up to 30 seconds. If the command is still
+  running, the result says so and gives a task id and offsets for `task_read`.
+  Each `bash` call starts in the directory given by `cwd`; a `cd` does not
+  carry over, because nothing is remembered between requests.
+- **Which machine.** The `initialize` answer carries instructions that name the
+  node and say that the tools act there, not on the agent's own machine.
+
+To connect an agent built with the Antigravity SDK, give it the node as an MCP
+server with the token in a header:
+
+```python
+from google.antigravity import Agent, LocalAgentConfig, types
+
+config = LocalAgentConfig(
+    mcp_servers=[
+        types.McpStreamableHttpServer(
+            name="node",
+            url="https://node.example/mcp",
+            headers={"Authorization": "Bearer TOKEN"},
+        )
+    ]
+)
+```
+
+Agents that read an MCP configuration file take the same two things: the URL
+and an `Authorization` header.
+
+Tested with raw JSON-RPC requests over HTTP. Not yet tried with the SDK or with
+any agent's MCP client. An agent keeps its own local tools as well, so it can
+still act on the wrong machine; the instructions and tool descriptions are the
+only steer.
 
 ## Debug view
 
@@ -384,4 +431,4 @@ bin/agentd remote agent jtui "Fix the failing test." --cwd project
 - How two nodes pair: one command on each side, or a single exchange.
 - Whether jtui gains a `--remote` option that uses `createRemoteTools` from
   this repository.
-- Whether a Python client ships here or separately.
+- Whether a Python client is still needed now that the SDK can connect through MCP.
