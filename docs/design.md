@@ -4,7 +4,8 @@
 
 Built and tested: the file and search tools, the token store, the task manager,
 agent runs, protection of env files and node state, the JSON API, the web debug
-view, the client library, the `agentd remote` commands, self-revision and the MCP endpoint.
+view, the client library, the `agentd remote` commands, self-revision, the MCP endpoint, peers with
+forwarding, and the message log.
 Everything marked **planned** below does not exist yet. That includes TLS in
 the daemon itself: a node listens on a loopback address over plain HTTP, and
 other computers reach it through a TLS reverse proxy or an SSH tunnel.
@@ -88,11 +89,12 @@ One package with no runtime dependency outside Node's standard library.
 | `src/daemon/env-file.ts` | Reads the env file whose variables agent runs receive | built |
 | `src/daemon/protect.ts` | Keeps the file tools away from env files and node state | built |
 | `src/daemon/events.ts`, `src/daemon/debug-page.ts` | Recent requests in memory, and the page that shows them | built |
+| `src/daemon/peers.ts`, `src/daemon/messages.ts` | The peers a node can call, and the message log it shares with them | built |
 | `src/daemon/mcp.ts` | The MCP endpoint: the node's tools for any MCP client | built |
 | `src/daemon/revisions.ts` | Self-revision: working copy, checks, staging, and settling after a restart | built |
 | `src/client/client.ts` | Calls a node over HTTP and follows tasks to the end | built |
 | `src/client/tools.ts` | A node's tools in the shape an agent loop expects | built |
-| `src/main.ts`, `src/cli.ts` | `serve`, `token` and `remote` commands | built |
+| `src/main.ts`, `src/cli.ts` | `serve`, `token`, `peer` and `remote` commands | built |
 | `bin/agentd` | Launcher for the compiled CLI. For `serve`, swaps in a revised build on trial and rolls it back | built |
 
 The sources are TypeScript and are compiled with `tsc` into `dist/`, which is
@@ -238,28 +240,46 @@ the same files with a shell command, or by asking an agent to. Exec scope is a
 shell for the account, so an exec token must be treated like the keys
 themselves.
 
-## Peers and forwarding (planned)
+## Peers and forwarding
 
-- A node keeps a list of peers: a name, an address, a pinned certificate and a
-  token that the peer issued to it. Pairing two nodes creates both entries.
-- A call can name a target node. The receiving node forwards it to that peer
-  and returns the answer. Forwarding goes one hop; with three nodes that all
-  know each other, one hop reaches everything.
-- A forwarded call never has more scope than its original caller. The
-  forwarding node checks the caller's scope before it uses its own token for
-  the peer.
+A peer is another node that this one may call. The node keeps each peer's
+name, address and a token that the peer issued, in `peers.json` in its state
+directory, which the file tools refuse to read.
 
-## Coordination (planned)
+- **Adding a peer.** `agentd peer add NAME --url URL --token-file FILE` calls
+  the peer with that token, records the scope the peer reports for it, and
+  stores the entry. A running node sees the change at once. Pairing two nodes
+  means doing this on both, each with a token the other created. There is no
+  single exchange yet.
+- **Forwarding.** A call to `/v1/peers/NAME/...` is carried out on that peer
+  and its answer returned. Node info, file tools, tasks, agents and messages
+  can be forwarded. The debug view, revisions and the peer list cannot.
+- **One hop.** A forwarded call carries a hop count, and a node refuses to
+  forward a call that was already forwarded.
+- **No gain in privilege.** The node calls the peer with its own token. The
+  caller must hold at least that token's scope on the node it calls, or the
+  call is refused.
+- **From the command line.** Add `--node NAME` to an `agentd remote` command.
+  `agentd remote peers` lists the peers of the node you call.
 
-- **Directory.** A node reports itself, its peers, and the tools and agents
-  each one offers.
-- **Delegation.** An agent on one node starts an agent, a command or a tool
-  call on another node and reads the result.
-- **Messages.** A node keeps a small message log. A posted message is relayed
-  to every peer, so agents on any node can read what the others reported.
-- **Depth limit.** A call made from inside an agent run carries a depth. Each
-  nested run increases it, and a node refuses a run beyond the limit, so agents
-  cannot start each other in an endless loop across machines.
+## Coordination
+
+- **Messages.** A node keeps a memory-only log of the last 500 messages.
+  `POST /v1/messages` adds one, with the node's name and the caller's token
+  name, and the node passes it on to each peer once. `GET /v1/messages?after=N`
+  reads them. Each node numbers its own copy, so ids differ between nodes.
+- **Delegation.** An agent or person on one node starts a command, a tool call
+  or an agent on a peer through forwarding, and reads the result the same way.
+
+Known limits:
+
+- A relayed message's origin is taken on trust: a caller with exec scope can
+  claim to be relaying and name another node as the source.
+- A peer that is down when a message is posted never receives it.
+- An agent started by a node is not given a token for the mesh. To let it call
+  other nodes, put `AGENTD_URL` and `AGENTD_TOKEN` in the node's env file.
+- There is no limit on agents starting agents beyond the cap on running tasks.
+- Tried between two nodes on one machine. Not yet tried between two computers.
 
 ## Self-revision
 
@@ -319,7 +339,10 @@ Known limits:
 | `POST /v1/agents/:name/runs` | exec | Start an agent with a prompt. Read it through the task routes | built |
 | `POST /v1/revisions` | admin | Ask the node to revise its own code | built |
 | `GET /v1/revisions`, `GET /v1/revisions/:id` | admin | List revisions, or read one with its steps and diff | built |
-| Peer and message routes | exec | See the sections above | planned |
+| `GET /v1/peers` | token | The peers this node can call, without their tokens | built |
+| `/v1/peers/:name/...` | at least the peer token's scope | Carry out a call on a peer | built |
+| `GET /v1/messages` | token | Read messages after an id | built |
+| `POST /v1/messages` | exec | Post a message, which is relayed to peers | built |
 | `POST /mcp` | token | MCP JSON-RPC, stateless | built |
 | `GET /debug` | none for the page | Web debug view | built |
 | `GET`, `DELETE /v1/debug/events` | admin | The view's data: recent requests, and clearing them | built |
@@ -393,8 +416,8 @@ This is remote command execution by design.
 | Token theft from the node | Only hashes are stored, in a file readable by its owner. Tokens expire and can be revoked one by one | built |
 | Over-privileged caller | Scopes. A read token cannot write or run commands | built |
 | Traffic read or altered in transit | TLS with a pinned certificate. Until it exists the daemon refuses any non-loopback address | planned |
-| One compromised node reaches its peers | Per-peer tokens that can be revoked. Scope is never widened by forwarding | planned |
-| Agents starting agents without end | Depth limit and a cap on running tasks | planned |
+| One compromised node reaches its peers | Per-peer tokens that the peer can revoke. A forwarded call needs at least the peer token's scope, and goes one hop | built |
+| Agents starting agents without end | A cap on running tasks, and one hop between nodes. No depth limit yet | partly built |
 | Manipulated agent with exec scope | Not prevented. Exec scope equals a shell for that account | accepted |
 | Debug view exposes file content | Admin scope only, memory only, bounded, can be disabled | planned |
 | Prompt text runs commands or picks the program | The prompt is one argument with no shell, and the program comes from the node's own file | built |
@@ -428,7 +451,7 @@ bin/agentd remote agent jtui "Fix the failing test." --cwd project
 
 ## Open points
 
-- How two nodes pair: one command on each side, or a single exchange.
+- Whether pairing should become a single exchange instead of one command on each side.
 - Whether jtui gains a `--remote` option that uses `createRemoteTools` from
   this repository.
 - Whether a Python client is still needed now that the SDK can connect through MCP.

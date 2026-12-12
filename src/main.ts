@@ -6,6 +6,7 @@ import { AgentdClient, AgentdError } from "./client/client.ts";
 import { loadEnvFile } from "./daemon/env-file.ts";
 import { EventLog } from "./daemon/events.ts";
 import { isLoopbackHost, startDaemon } from "./daemon/http.ts";
+import { isPeerName, PeerStore } from "./daemon/peers.ts";
 import { createPathGuard } from "./daemon/protect.ts";
 import { RESTART_EXIT_CODE, RevisionManager } from "./daemon/revisions.ts";
 import type { TaskSnapshot } from "./daemon/tasks.ts";
@@ -41,12 +42,19 @@ Usage:
   agentd token list
   agentd token revoke ID
 
+  agentd peer add NAME --url URL --token-file FILE
+  agentd peer list
+  agentd peer remove NAME
+
   agentd remote info
   agentd remote agents
   agentd remote exec "COMMAND" [--cwd DIR] [--timeout-ms N]
   agentd remote agent NAME "PROMPT" [--cwd DIR] [--timeout-ms N]
   agentd remote tool NAME 'JSON_ARGS' [--cwd DIR]
   agentd remote revise "INSTRUCTION" [--agent NAME]
+  agentd remote peers
+  agentd remote say "TEXT"
+  agentd remote messages [--after ID]
 
 Remote commands call another node. They need its address in --url or
 $AGENTD_URL, and a token in --token-file, $AGENTD_TOKEN_FILE or $AGENTD_TOKEN.
@@ -56,6 +64,10 @@ arrives and exit with the remote exit code.
 revise asks the other node to change its own code: an agent there edits a
 copy, the node checks, tests and builds it, then restarts into the new build
 and puts the old one back if that fails. It needs an admin token.
+
+A peer is another node that this one may call, with a token the peer issued.
+Add --node NAME to a remote command to have it carried out on a peer of the
+node you call. say posts a message that the node passes on to its peers.
 
 Every command accepts --state-dir DIR. The state directory defaults to
 $AGENTD_HOME, then ~/.agentd. A node set up under the earlier name keeps using
@@ -230,6 +242,7 @@ async function serve(parsed: Parsed, output: Output): Promise<number> {
 		guard: createPathGuard({ envFile, stateDirectory: state }),
 		eventLog,
 		revisions,
+		peers: new PeerStore(join(state, "peers.json")),
 		host,
 		port,
 	});
@@ -254,7 +267,7 @@ async function serve(parsed: Parsed, output: Output): Promise<number> {
 	return exitCode;
 }
 
-const REMOTE_ACTIONS = ["info", "agents", "exec", "agent", "tool", "revise"];
+const REMOTE_ACTIONS = ["info", "agents", "exec", "agent", "tool", "revise", "peers", "say", "messages"];
 
 function connect(parsed: Parsed): AgentdClient {
 	const baseUrl = parsed.flags.get("url") ?? process.env.AGENTD_URL;
@@ -269,7 +282,59 @@ function connect(parsed: Parsed): AgentdClient {
 		}
 	}
 	if (!token) throw new UsageError("Remote commands need --token-file, $AGENTD_TOKEN_FILE or $AGENTD_TOKEN.");
-	return new AgentdClient({ baseUrl, token });
+	return new AgentdClient({ baseUrl, token, node: parsed.flags.get("node") });
+}
+
+function readTokenFile(path: string | undefined): string {
+	if (!path) throw new UsageError("This command needs --token-file.");
+	try {
+		return readFileSync(resolve(path), "utf8").trim();
+	} catch {
+		throw new UsageError(`Cannot read the token file ${path}.`);
+	}
+}
+
+async function peerCommand(parsed: Parsed, output: Output): Promise<number> {
+	const store = new PeerStore(join(stateDirectory(parsed.flags), "peers.json"));
+	const action = parsed.positional[1];
+	const name = parsed.positional[2];
+
+	if (action === "list") {
+		const peers = store.list();
+		if (peers.length === 0) output.out("No peers.\n");
+		for (const peer of peers) output.out(`${peer.name}  ${peer.scope.padEnd(5)}  ${peer.url}\n`);
+		return 0;
+	}
+	if (action === "add") {
+		const url = parsed.flags.get("url");
+		if (!name || !isPeerName(name)) {
+			throw new UsageError('peer add needs a NAME of lowercase letters, digits, "-" or "_".');
+		}
+		if (!url) throw new UsageError("peer add needs --url.");
+		const token = readTokenFile(parsed.flags.get("token-file"));
+		// Ask the peer what this token may do, which also proves it works.
+		try {
+			const info = await new AgentdClient({ baseUrl: url, token }).info();
+			if (!isScope(info.scope)) throw new AgentdError(0, "bad_response", "The peer reported an unknown scope.");
+			store.add({ name, url, token, scope: info.scope });
+			output.out(`Added peer ${name}: node "${info.name}" at ${url}, scope ${info.scope}.\n`);
+			return 0;
+		} catch (error) {
+			if (!(error instanceof AgentdError)) throw error;
+			output.err(`agentd: could not add ${name}: ${error.message}\n`);
+			return 1;
+		}
+	}
+	if (action === "remove") {
+		if (!name) throw new UsageError("peer remove needs a peer name.");
+		if (!store.remove(name)) {
+			output.err(`agentd: no peer named ${name}.\n`);
+			return 1;
+		}
+		output.out(`Removed ${name}.\n`);
+		return 0;
+	}
+	throw new UsageError("peer needs one of: add, list, remove.");
 }
 
 /** The exit code for a finished remote task, following shell conventions. */
@@ -298,6 +363,7 @@ async function remote(parsed: Parsed, output: Output): Promise<number> {
 	if (action === "agent" && (!first || !second)) throw new UsageError('remote agent needs NAME and "PROMPT".');
 	if (action === "tool" && !first) throw new UsageError("remote tool needs a tool name.");
 	if (action === "revise" && !first) throw new UsageError('remote revise needs an instruction: "INSTRUCTION".');
+	if (action === "say" && !first) throw new UsageError('remote say needs a message: "TEXT".');
 	let toolArgs: Record<string, unknown> = {};
 	if (action === "tool" && second !== undefined) {
 		let parsedArgs: unknown;
@@ -335,6 +401,24 @@ async function remote(parsed: Parsed, output: Output): Promise<number> {
 		}
 		if (action === "exec") return exitStatus(await client.run(first ?? "", start, follow));
 		if (action === "agent") return exitStatus(await client.runAgent(first ?? "", second ?? "", start, follow));
+		if (action === "peers") {
+			const peers = await client.listPeers();
+			if (peers.length === 0) output.out("No peers.\n");
+			for (const peer of peers) output.out(`${peer.name}  ${peer.scope.padEnd(5)}  ${peer.url}\n`);
+			return 0;
+		}
+		if (action === "say") {
+			const message = await client.postMessage(first ?? "");
+			output.out(`posted as ${message.from} on ${message.node}\n`);
+			return 0;
+		}
+		if (action === "messages") {
+			for (const message of await client.listMessages(optionalNumber(parsed, "after") ?? 0)) {
+				const time = new Date(message.timestamp).toISOString();
+				output.out(`${message.id}  ${time}  ${message.from}@${message.node}: ${message.text}\n`);
+			}
+			return 0;
+		}
 		if (action === "revise") {
 			const final = await client.revise(first ?? "", {
 				agent: parsed.flags.get("agent"),
@@ -379,6 +463,7 @@ export async function main(argv: string[], output: Output = STANDARD_OUTPUT): Pr
 		const command = parsed.positional[0];
 		if (command === "serve") return await serve(parsed, output);
 		if (command === "token") return tokenCommand(parsed, output);
+		if (command === "peer") return await peerCommand(parsed, output);
 		if (command === "remote") return await remote(parsed, output);
 		if (command === "help") {
 			output.out(USAGE);

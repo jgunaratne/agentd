@@ -331,6 +331,34 @@ This works only on a node that runs from a git checkout with a clean working
 tree and was started with `bin/agentd serve`. It calls a model on the node's
 key, and it leaves a new local commit that nothing pushes.
 
+## Connecting two nodes
+
+Each node needs a token that the other one created. On node A:
+
+```bash
+bin/agentd token create --name node-b --scope exec     # give this token to B
+```
+
+On node B, save that token in a file that only you can read, then:
+
+```bash
+bin/agentd peer add a --url https://node-a.example --token-file /path/to/token-from-a
+bin/agentd peer list
+```
+
+Do the same in the other direction so that A can call B. After that, add
+`--node NAME` to a remote command to have the node you call carry it out on its
+peer, and use `remote say` and `remote messages` to share notes:
+
+```bash
+bin/agentd remote exec "uname -a" --node a
+bin/agentd remote say "build is green"
+bin/agentd remote messages
+```
+
+A caller needs at least the scope of the token its node holds for the peer.
+Tried between two nodes on one machine, not yet between two computers.
+
 ## Removing a node
 
 ```bash

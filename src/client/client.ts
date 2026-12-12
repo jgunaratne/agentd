@@ -1,3 +1,4 @@
+import type { Message } from "../daemon/messages.ts";
 import type { RevisionRecord, RevisionStep } from "../daemon/revisions.ts";
 import type { TaskSnapshot, TaskSummary } from "../daemon/tasks.ts";
 import type { JsonSchema, ToolOutput, ToolScope } from "../tools/index.ts";
@@ -10,6 +11,8 @@ export interface ClientOptions {
 	/** Base URL of the node, for example https://host.example. */
 	baseUrl: string;
 	token: string;
+	/** Name of a peer of that node. When set, every call is carried out on the peer. */
+	node?: string;
 	/** Replaces the global fetch. For tests. */
 	fetch?: typeof fetch;
 }
@@ -31,6 +34,13 @@ export interface NodeInfo {
 	/** Scope of the token this client uses. */
 	scope: string;
 	tools: ToolDescriptor[];
+}
+
+export interface PeerSummary {
+	name: string;
+	url: string;
+	/** Scope of the token the node uses to call this peer. */
+	scope: string;
 }
 
 export interface AgentSummary {
@@ -87,12 +97,36 @@ export class AgentdError extends Error {
 export class AgentdClient {
 	private readonly baseUrl: string;
 	private readonly token: string;
+	private readonly node: string | undefined;
 	private readonly fetchImpl: typeof fetch;
 
 	constructor(options: ClientOptions) {
 		this.baseUrl = options.baseUrl.replace(/\/+$/, "");
 		this.token = options.token;
+		this.node = options.node;
 		this.fetchImpl = options.fetch ?? fetch;
+	}
+
+	/** A client for one of this node's peers. Its calls go through this node. */
+	peer(name: string): AgentdClient {
+		return new AgentdClient({ baseUrl: this.baseUrl, token: this.token, node: name, fetch: this.fetchImpl });
+	}
+
+	/** The peers the node itself can call. Not affected by `node`. */
+	async listPeers(): Promise<PeerSummary[]> {
+		const reply = await this.request<{ peers: PeerSummary[] }>("GET", "/v1/peers");
+		return reply.peers;
+	}
+
+	/** Post a message that the node relays to its peers. */
+	postMessage(text: string): Promise<Message> {
+		return this.request("POST", "/v1/messages", { text });
+	}
+
+	/** Messages on the node after the given id, oldest first. */
+	async listMessages(after = 0): Promise<Message[]> {
+		const reply = await this.request<{ messages: Message[] }>("GET", `/v1/messages?after=${after}`);
+		return reply.messages;
 	}
 
 	info(): Promise<NodeInfo> {
@@ -248,9 +282,12 @@ export class AgentdClient {
 	private async request<T>(method: string, path: string, body?: unknown, signal?: AbortSignal): Promise<T> {
 		const headers: Record<string, string> = { authorization: `Bearer ${this.token}` };
 		if (body !== undefined) headers["content-type"] = "application/json";
+		// With a peer selected, everything except the peer list is carried out there.
+		const onPeer = this.node !== undefined && path.startsWith("/v1/") && !path.startsWith("/v1/peers");
+		const target = onPeer ? `/v1/peers/${encodeURIComponent(this.node ?? "")}/${path.slice(4)}` : path;
 		let response: Response;
 		try {
-			response = await this.fetchImpl(this.baseUrl + path, {
+			response = await this.fetchImpl(this.baseUrl + target, {
 				method,
 				headers,
 				body: body === undefined ? undefined : JSON.stringify(body),

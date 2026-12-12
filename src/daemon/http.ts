@@ -6,6 +6,8 @@ import { AgentConfigError, type AgentDefinition, buildArgv, loadAgents, MAX_PROM
 import { DEBUG_PAGE_HTML } from "./debug-page.ts";
 import { type EventCaller, type EventKind, EventLog } from "./events.ts";
 import { createMcpHandler } from "./mcp.ts";
+import { MAX_MESSAGE_CHARS, type Message, MessageLog } from "./messages.ts";
+import type { Peer, PeerStore } from "./peers.ts";
 import { RevisionBusyError, type RevisionManager } from "./revisions.ts";
 import { TaskLimitError, type TaskManager, type TaskSnapshot } from "./tasks.ts";
 import { type Scope, scopeAllows, type TokenRecord, type TokenStore } from "./tokens.ts";
@@ -18,6 +20,13 @@ const MAX_WAIT_MS = 30_000;
 const DEFAULT_TIMEOUT_MS = 120_000;
 const DEFAULT_AGENT_TIMEOUT_MS = 60 * 60 * 1000;
 const MAX_TIMEOUT_MS = 24 * 60 * 60 * 1000;
+const FORWARD_TIMEOUT_MS = 120_000;
+const RELAY_TIMEOUT_MS = 10_000;
+/** A call may cross from one node to one other, and no further. */
+const MAX_HOPS = 1;
+const HOPS_HEADER = "x-agentd-hops";
+/** The routes one node will pass on to a peer. */
+const FORWARDABLE = ["info", "tools", "tasks", "agents", "messages"];
 
 export interface DaemonOptions {
 	/** This node's name, as other nodes and callers see it. */
@@ -42,6 +51,10 @@ export interface DaemonOptions {
 	eventLog?: EventLog | false;
 	/** Lets callers ask the node to revise its own code. Absent when the node cannot restart itself. */
 	revisions?: RevisionManager;
+	/** The other nodes this one can call. */
+	peers?: PeerStore;
+	/** Messages shared with peers. One is created when absent. */
+	messages?: MessageLog;
 }
 
 export interface ListenOptions extends DaemonOptions {
@@ -237,6 +250,89 @@ export function createRequestHandler(
 		return typeof value === "string" && value.length > 0 ? resolve(options.defaultCwd, value) : options.defaultCwd;
 	}
 
+	const messages = options.messages ?? new MessageLog();
+
+	/** Pass a message on to every peer. Best effort: a peer that is down misses it. */
+	function relay(message: Message): void {
+		for (const peer of options.peers?.list() ?? []) {
+			fetch(`${peer.url}/v1/messages`, {
+				method: "POST",
+				headers: {
+					authorization: `Bearer ${peer.token}`,
+					"content-type": "application/json",
+					[HOPS_HEADER]: "1",
+				},
+				body: JSON.stringify({
+					text: message.text,
+					node: message.node,
+					from: message.from,
+					timestamp: message.timestamp,
+				}),
+				signal: AbortSignal.timeout(RELAY_TIMEOUT_MS),
+			}).catch(() => {});
+		}
+	}
+
+	/** Send a call on to a peer and return the peer's answer as this node's own. */
+	async function forward(
+		peer: Peer,
+		rest: string[],
+		search: string,
+		method: string,
+		hops: number,
+		caller: TokenRecord,
+		request: IncomingMessage,
+		response: ServerResponse,
+		audit: AuditContext,
+	): Promise<void> {
+		audit.action = `peer:${peer.name}:${rest.join("/")}`;
+		if (!FORWARDABLE.includes(rest[0] ?? "")) {
+			throw new HttpError(404, "not_forwardable", `Only ${FORWARDABLE.join(", ")} can be called on a peer.`);
+		}
+		if (hops >= MAX_HOPS) {
+			throw new HttpError(400, "too_many_hops", "A call that was already forwarded cannot be forwarded again.");
+		}
+		// This node calls the peer with its own token. The caller must hold at
+		// least that much here, so forwarding never gives anyone more than they had.
+		if (!scopeAllows(caller.scope, peer.scope)) {
+			throw new HttpError(
+				403,
+				"forbidden",
+				`Calls to ${peer.name} are made with scope ${peer.scope}; this token has scope ${caller.scope}.`,
+			);
+		}
+		const body = method === "POST" ? await readJson(request, maxBodyBytes) : undefined;
+		audit.request = body;
+		const headers: Record<string, string> = { authorization: `Bearer ${peer.token}`, [HOPS_HEADER]: String(hops + 1) };
+		if (body !== undefined) headers["content-type"] = "application/json";
+		let text: string;
+		let status: number;
+		try {
+			const upstream = await fetch(`${peer.url}/v1/${rest.map(encodeURIComponent).join("/")}${search}`, {
+				method,
+				headers,
+				body: body === undefined ? undefined : JSON.stringify(body),
+				signal: AbortSignal.timeout(FORWARD_TIMEOUT_MS),
+			});
+			status = upstream.status;
+			text = await upstream.text();
+		} catch (error) {
+			const reason = error instanceof Error ? error.message : String(error);
+			throw new HttpError(502, "peer_unreachable", `Cannot reach ${peer.name}: ${reason}`);
+		}
+		let parsed: unknown;
+		try {
+			parsed = JSON.parse(text);
+		} catch {
+			throw new HttpError(
+				502,
+				"bad_peer_response",
+				`${peer.name} answered HTTP ${status} with a body that is not JSON.`,
+			);
+		}
+		replyJson(response, audit, status, parsed);
+	}
+
 	const mcp = createMcpHandler({
 		name: options.name,
 		version: options.version,
@@ -386,6 +482,54 @@ export function createRequestHandler(
 			throw error;
 		}
 		audit.caller = { id: caller.id, name: caller.name, scope: caller.scope };
+		const hops = Number(request.headers[HOPS_HEADER]) || 0;
+
+		if (resource === "peers") {
+			const peers = options.peers?.list() ?? [];
+			if (method === "GET" && segments.length === 2) {
+				audit.action = "peer:list";
+				replyJson(response, audit, 200, {
+					peers: peers.map((peer) => ({ name: peer.name, url: peer.url, scope: peer.scope })),
+				});
+				return;
+			}
+			if (id !== undefined && segments.length >= 4) {
+				const peer = peers.find((candidate) => candidate.name === id);
+				if (!peer) throw new HttpError(404, "unknown_peer", `This node has no peer named "${id}".`);
+				await forward(peer, segments.slice(3), url.search, method, hops, caller, request, response, audit);
+				return;
+			}
+		}
+
+		if (resource === "messages" && segments.length === 2) {
+			if (method === "GET") {
+				audit.action = "message:list";
+				const after = queryNumber(url.searchParams.get("after")) ?? 0;
+				replyJson(response, audit, 200, { messages: messages.list(after), latestId: messages.latestId });
+				return;
+			}
+			if (method === "POST") {
+				audit.action = "message:post";
+				requireScope(caller, "exec");
+				const body = await readJson(request, maxBodyBytes);
+				audit.request = body;
+				const text = body.text;
+				if (typeof text !== "string" || text.trim().length === 0 || text.length > MAX_MESSAGE_CHARS) {
+					throw new HttpError(400, "bad_args", `text must be a string of 1 to ${MAX_MESSAGE_CHARS} characters.`);
+				}
+				// A relayed message keeps the node and author it was first posted with.
+				const relayed = hops >= 1;
+				const message = messages.post({
+					node: relayed && typeof body.node === "string" ? body.node : options.name,
+					from: relayed && typeof body.from === "string" ? body.from : caller.name,
+					text,
+					timestamp: relayed && typeof body.timestamp === "number" ? body.timestamp : undefined,
+				});
+				if (!relayed) relay(message);
+				replyJson(response, audit, 200, message);
+				return;
+			}
+		}
 
 		if (resource === "debug" && id === "events" && segments.length === 3) {
 			if (!eventLog) throw new HttpError(404, "not_found", "No such route.");
