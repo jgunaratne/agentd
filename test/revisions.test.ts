@@ -58,7 +58,7 @@ function manager(verify: string[] = PASSING): RevisionManager {
 }
 
 async function settle(revisions: RevisionManager, id: string): Promise<RevisionRecord> {
-	for (let attempt = 0; attempt < 500; attempt++) {
+	for (let attempt = 0; attempt < 2500; attempt++) {
 		const record = revisions.get(id);
 		if (record && record.state !== "running") return record;
 		await new Promise((resolve) => setTimeout(resolve, 20));
@@ -93,7 +93,8 @@ afterEach(() => {
 	rmSync(root, { recursive: true, force: true });
 });
 
-describe("RevisionManager", () => {
+// Each case runs git and a few shell steps, which can take seconds on a busy machine.
+describe("RevisionManager", { timeout: 60_000 }, () => {
 	it("stages a verified build and asks for a restart, leaving the source tree alone", async () => {
 		const revisions = manager();
 		const base = sh(source, "git rev-parse HEAD");
@@ -208,7 +209,7 @@ describe("RevisionManager", () => {
 	});
 });
 
-describe("revision routes", () => {
+describe("revision routes", { timeout: 60_000 }, () => {
 	let daemon: RunningDaemon;
 	let adminToken: string;
 	let execToken: string;

@@ -13,26 +13,26 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
 <title>agentd debug</title>
 <style>
   :root {
-    --bg: #0d1117;
-    --panel: #161b22;
-    --panel-2: #1c222b;
-    --border: #30363d;
-    --text: #e6edf3;
-    --muted: #8b949e;
-    --accent: #58a6ff;
-    --ok: #3fb950;
-    --warn: #d29922;
-    --err: #f85149;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, monospace;
-    --sans: system-ui, -apple-system, Segoe UI, Roboto, sans-serif;
+    --bg: #000000;
+    --panel: #0a0a0a;
+    --panel-2: #141414;
+    --border: #333333;
+    --text: #d0d0d0;
+    --muted: #808080;
+    --accent: #5fd7ff;
+    --ok: #5fff87;
+    --warn: #ffd75f;
+    --err: #ff5f5f;
+    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "DejaVu Sans Mono", monospace;
+    --sans: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "DejaVu Sans Mono", monospace;
   }
   * { box-sizing: border-box; }
   body {
     margin: 0;
     background: var(--bg);
     color: var(--text);
-    font-family: var(--sans);
-    font-size: 14px;
+    font-family: var(--mono);
+    font-size: 13px;
     line-height: 1.45;
   }
   header {
@@ -53,6 +53,20 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
     font-family: var(--mono);
     letter-spacing: 0.02em;
   }
+  h1::before { content: "$ "; color: var(--ok); }
+  h1::after {
+    content: "";
+    display: inline-block;
+    width: 0.6em;
+    height: 1em;
+    margin-left: 0.3em;
+    vertical-align: text-bottom;
+    background: var(--ok);
+    animation: cursorBlink 1.1s steps(1) infinite;
+  }
+  @keyframes cursorBlink { 50% { opacity: 0; } }
+  @media (prefers-reduced-motion: reduce) { h1::after { animation: none; } }
+  ::selection { background: var(--ok); color: var(--bg); }
   .status-dot {
     width: 9px;
     height: 9px;
@@ -74,7 +88,7 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
     color: var(--text);
     background: var(--bg);
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: 0;
     padding: 6px 10px;
   }
   input[type="password"], input[type="search"] { font-family: var(--mono); font-size: 13px; }
@@ -83,7 +97,7 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
     background: var(--panel-2);
   }
   button:hover { border-color: var(--accent); }
-  button.primary { background: #1f6feb; border-color: #388bfd; }
+  button.primary { background: #005f87; border-color: #00afd7; }
   button.danger:hover { border-color: var(--err); color: var(--err); }
   button:disabled { opacity: 0.5; cursor: default; }
   .meta-bar {
@@ -101,9 +115,9 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
   .error-banner {
     display: none;
     padding: 10px 16px;
-    background: rgba(248, 81, 73, 0.14);
+    background: rgba(255, 95, 95, 0.14);
     border-bottom: 1px solid var(--err);
-    color: #ffb4ae;
+    color: #ffafaf;
     font-family: var(--mono);
     font-size: 13px;
   }
@@ -121,7 +135,7 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
   section {
     background: var(--panel);
     border: 1px solid var(--border);
-    border-radius: 8px;
+    border-radius: 0;
     overflow: hidden;
     display: flex;
     flex-direction: column;
@@ -161,7 +175,7 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
     border-bottom: 1px solid var(--border);
     cursor: pointer;
   }
-  .task-item:hover, .task-item.selected { background: rgba(88, 166, 255, 0.08); }
+  .task-item:hover, .task-item.selected { background: rgba(95, 215, 255, 0.08); }
   .task-row {
     display: flex;
     align-items: center;
@@ -212,17 +226,17 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
   .badge {
     display: inline-block;
     padding: 1px 6px;
-    border-radius: 4px;
+    border-radius: 0;
     font-family: var(--mono);
     font-size: 11px;
     font-weight: 600;
     text-align: center;
   }
-  .b-ok { background: rgba(63, 185, 80, 0.16); color: var(--ok); }
-  .b-warn { background: rgba(210, 153, 34, 0.18); color: var(--warn); }
-  .b-err { background: rgba(248, 81, 73, 0.18); color: var(--err); }
-  .b-run { background: rgba(88, 166, 255, 0.18); color: var(--accent); }
-  .b-muted { background: rgba(139, 148, 158, 0.18); color: var(--muted); }
+  .b-ok { background: rgba(95, 255, 135, 0.16); color: var(--ok); }
+  .b-warn { background: rgba(255, 215, 95, 0.18); color: var(--warn); }
+  .b-err { background: rgba(255, 95, 95, 0.18); color: var(--err); }
+  .b-run { background: rgba(95, 215, 255, 0.18); color: var(--accent); }
+  .b-muted { background: rgba(128, 128, 128, 0.18); color: var(--muted); }
   .caller { color: var(--muted); font-size: 11px; }
   .dur { color: var(--muted); font-size: 11px; text-align: right; min-width: 52px; }
   .action-text {
@@ -235,7 +249,7 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
     padding: 8px 10px;
     background: var(--panel);
     border: 1px solid var(--border);
-    border-radius: 6px;
+    border-radius: 0;
     font-family: var(--mono);
     font-size: 12px;
     overflow-x: auto;
@@ -255,7 +269,7 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
   }
   .topo-wrap {
     position: relative;
-    background: radial-gradient(circle at 50% 50%, rgba(88, 166, 255, 0.06), transparent 65%), var(--bg);
+    background: var(--bg);
     min-height: 84px;
     overflow-x: auto;
   }
@@ -316,8 +330,8 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
     align-items: center;
     gap: 6px;
     padding: 2px 8px;
-    border-radius: 12px;
-    background: rgba(88, 166, 255, 0.16);
+    border-radius: 0;
+    background: rgba(95, 215, 255, 0.16);
     border: 1px solid var(--accent);
     color: var(--accent);
     font-family: var(--mono);
@@ -785,11 +799,11 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
 
     const defs = svgEl("defs");
     const markerColors = [
-      ["arrow-ok", "#3fb950"],
-      ["arrow-run", "#58a6ff"],
-      ["arrow-warn", "#d29922"],
-      ["arrow-err", "#f85149"],
-      ["arrow-muted", "#484f58"],
+      ["arrow-ok", "#5fff87"],
+      ["arrow-run", "#5fd7ff"],
+      ["arrow-warn", "#ffd75f"],
+      ["arrow-err", "#ff5f5f"],
+      ["arrow-muted", "#4e4e4e"],
     ];
     for (const [id, color] of markerColors) {
       const m = svgEl("marker", {
@@ -835,7 +849,7 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
         const isActive = now - c.lastAt < 30_000;
         const isErr = c.lastStatus >= 500;
         const isWarn = c.lastStatus >= 400 && c.lastStatus < 500;
-        const stroke = isErr ? "#f85149" : isWarn ? "#d29922" : isActive ? "#3fb950" : "#484f58";
+        const stroke = isErr ? "#ff5f5f" : isWarn ? "#ffd75f" : isActive ? "#5fff87" : "#4e4e4e";
         const marker = isErr ? "url(#arrow-err)" : isWarn ? "url(#arrow-warn)" : isActive ? "url(#arrow-ok)" : "url(#arrow-muted)";
         const x1 = clientX + clientW;
         const x2 = centerX - 76;
@@ -890,9 +904,9 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
             y,
             width: clientW,
             height: clientH,
-            rx: 6,
-            fill: "#161b22",
-            stroke: selectedClientKey === c.key ? "#58a6ff" : stroke,
+            rx: 0,
+            fill: "#0a0a0a",
+            stroke: selectedClientKey === c.key ? "#5fd7ff" : stroke,
             "stroke-width": selectedClientKey === c.key ? 2.2 : 1.4,
             class: "node-box",
           }),
@@ -927,7 +941,7 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
     const hubH = 40;
     const hubX = centerX - hubW / 2;
     const hubY = centerY - hubH / 2;
-    const hubStroke = runningTasks.length > 0 ? "#58a6ff" : "#3fb950";
+    const hubStroke = runningTasks.length > 0 ? "#5fd7ff" : "#5fff87";
     const hubG = svgEl("g");
     hubG.appendChild(
       svgEl("rect", {
@@ -935,8 +949,8 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
         y: hubY,
         width: hubW,
         height: hubH,
-        rx: 12,
-        fill: "#1c222b",
+        rx: 0,
+        fill: "#141414",
         stroke: hubStroke,
         "stroke-width": 2,
       }),
@@ -973,7 +987,7 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
         const ty = y + taskH / 2;
         const isRunning = t.state === "running";
         const isOk = t.state === "exited" && t.exitCode === 0;
-        const stroke = isRunning ? "#58a6ff" : isOk ? "#3fb950" : "#d29922";
+        const stroke = isRunning ? "#5fd7ff" : isOk ? "#5fff87" : "#ffd75f";
         const marker = isRunning ? "url(#arrow-run)" : isOk ? "url(#arrow-ok)" : "url(#arrow-warn)";
         const x1 = centerX + hubW / 2 + 2;
         const x2 = taskX - 4;
@@ -1003,8 +1017,8 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
             y,
             width: taskW,
             height: taskH,
-            rx: 6,
-            fill: "#161b22",
+            rx: 0,
+            fill: "#0a0a0a",
             stroke,
             "stroke-width": isRunning ? 1.8 : 1.2,
             class: "node-box",
