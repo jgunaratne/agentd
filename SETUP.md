@@ -171,9 +171,10 @@ Expected: `stopped`.
 
 ## Step 7: keep it running (Linux with systemd user services)
 
-**Not tested end to end.** The unit file below passes `systemd-analyze --user
-verify`. Starting, restarting and surviving a logout under systemd have not
-been tried. After starting it, repeat the `healthz` check from step 5.
+This is how one arm64 Linux server runs its node: enabled, started and
+restarted as a user service, with lingering on. It has not been tried on other
+systems. After starting it, repeat the `healthz` check from step 5. To read
+the service's log, use `journalctl --user-unit agentd.service -n 20 --no-pager`.
 
 Write `~/.config/systemd/user/agentd.service`, with the four inputs
 replaced by their real values. systemd does not expand shell variables here.

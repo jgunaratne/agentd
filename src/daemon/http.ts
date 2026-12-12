@@ -25,6 +25,26 @@ const RELAY_TIMEOUT_MS = 10_000;
 /** A call may cross from one node to one other, and no further. */
 const MAX_HOPS = 1;
 const HOPS_HEADER = "x-agentd-hops";
+/**
+ * The debug page keeps an admin token in the browser. These headers stop it
+ * from loading or sending anything beyond this node, and from being framed.
+ * The page is one file with its script and styles inline, hence 'unsafe-inline'.
+ */
+export const DEBUG_PAGE_HEADERS: Record<string, string> = {
+	"content-security-policy": [
+		"default-src 'none'",
+		"script-src 'unsafe-inline'",
+		"style-src 'unsafe-inline'",
+		"connect-src 'self'",
+		"img-src 'self' data:",
+		"base-uri 'none'",
+		"form-action 'none'",
+		"frame-ancestors 'none'",
+	].join("; "),
+	"x-frame-options": "DENY",
+	"x-content-type-options": "nosniff",
+	"referrer-policy": "no-referrer",
+};
 /** The routes one node will pass on to a peer. */
 const FORWARDABLE = ["info", "tools", "tasks", "agents", "messages"];
 
@@ -428,6 +448,7 @@ export function createRequestHandler(
 				"content-type": "text/html; charset=utf-8",
 				"content-length": Buffer.byteLength(DEBUG_PAGE_HTML),
 				"cache-control": "no-store",
+				...DEBUG_PAGE_HEADERS,
 			});
 			response.end(DEBUG_PAGE_HTML);
 			return;

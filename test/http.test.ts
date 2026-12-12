@@ -433,6 +433,19 @@ describe("debug view", () => {
 		}
 	});
 
+	it("serves the page with headers that confine it to this node and forbid framing", async () => {
+		const response = await fetch(`${daemon.url}/debug`);
+		const policy = response.headers.get("content-security-policy") ?? "";
+		expect(policy.split("; ")).toEqual(
+			expect.arrayContaining(["default-src 'none'", "connect-src 'self'", "frame-ancestors 'none'", "base-uri 'none'"]),
+		);
+		expect(policy).not.toContain("http");
+		expect(response.headers.get("x-frame-options")).toBe("DENY");
+		expect(response.headers.get("x-content-type-options")).toBe("nosniff");
+		expect(response.headers.get("referrer-policy")).toBe("no-referrer");
+		await response.text();
+	});
+
 	it("requires admin scope for /v1/debug/events", async () => {
 		expect((await call("GET", "/v1/debug/events")).status).toBe(401);
 		expect((await call("GET", "/v1/debug/events", tokens.read)).status).toBe(403);

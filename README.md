@@ -77,6 +77,42 @@ Configure external agent CLIs in `~/.agentd/agents.json` (reloaded on every requ
 
 Prompts are passed as a single literal argument with no shell interpolation.
 
+## More than one node
+
+A node can call other nodes, called peers. Each side creates a token for the
+other and records it:
+
+```bash
+bin/agentd peer add pi --url https://pi.example --token-file /path/to/token-from-pi
+bin/agentd remote exec "uname -a" --node pi      # carried out on the peer
+bin/agentd remote say "build is green"           # relayed to every peer
+bin/agentd remote messages
+```
+
+Forwarding goes one hop, and a caller needs at least the scope of the token its
+node holds for the peer. See `SETUP.md` for both sides of the setup.
+
+## Self-revision
+
+With an admin token, a node can be asked to change its own code:
+
+```bash
+bin/agentd remote revise "Describe the change here."
+```
+
+One of the node's agents edits a copy of the source. The node runs check, tests
+and build on the copy, then restarts into the new build, and puts the previous
+build back if the new one does not come up. This needs a node that runs from a
+git checkout and was started with `bin/agentd serve`.
+
+## MCP
+
+`POST /mcp` offers the same tools over the Model Context Protocol, for agents
+that can connect to an MCP server by URL with an `Authorization` header. It
+keeps no session. `docs/design.md` has an example for the Antigravity SDK.
+
+jtui can also work on a node directly: `jtui --remote https://node.example`.
+
 ## HTTP API
 
 All `/v1/*` routes require `Authorization: Bearer <token>`.
@@ -110,7 +146,7 @@ npm run build   # compile TypeScript to dist/
 ## Docs
 
 - [SETUP.md](SETUP.md) — step-by-step node setup and systemd service guide
-- [docs/design.md](docs/design.md) — architecture, security model, and planned features
+- [docs/design.md](docs/design.md) — architecture, security model, what is built and what is not
 
 ## License
 
