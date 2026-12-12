@@ -8,6 +8,12 @@
 	"bin": {
 		"agentd": "./bin/agentd"
 	},
+	"exports": {
+		"./client": {
+			"types": "./dist/client/index.d.ts",
+			"import": "./dist/client/index.js"
+		}
+	},
 	"scripts": {
 		"build": "tsc -p tsconfig.build.json",
 		"check": "biome check --write --error-on-warnings . && tsc --noEmit",

@@ -1,11 +1,13 @@
-import { existsSync } from "node:fs";
+import { existsSync, readFileSync } from "node:fs";
 import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
+import { AgentdClient, AgentdError } from "./client/client.ts";
 import { loadEnvFile } from "./daemon/env-file.ts";
 import { EventLog } from "./daemon/events.ts";
 import { isLoopbackHost, startDaemon } from "./daemon/http.ts";
 import { createPathGuard } from "./daemon/protect.ts";
+import type { TaskSnapshot } from "./daemon/tasks.ts";
 import { TaskManager } from "./daemon/tasks.ts";
 import { isScope, SCOPES, TokenStore } from "./daemon/tokens.ts";
 import { VERSION } from "./version.ts";
@@ -37,6 +39,17 @@ Usage:
   agentd token create --name NAME --scope ${SCOPES.join("|")} [--ttl-days N]
   agentd token list
   agentd token revoke ID
+
+  agentd remote info
+  agentd remote agents
+  agentd remote exec "COMMAND" [--cwd DIR] [--timeout-ms N]
+  agentd remote agent NAME "PROMPT" [--cwd DIR] [--timeout-ms N]
+  agentd remote tool NAME 'JSON_ARGS' [--cwd DIR]
+
+Remote commands call another node. They need its address in --url or
+$AGENTD_URL, and a token in --token-file, $AGENTD_TOKEN_FILE or $AGENTD_TOKEN.
+--cwd names a directory on that node. exec and agent print output as it
+arrives and exit with the remote exit code.
 
 Every command accepts --state-dir DIR. The state directory defaults to
 $AGENTD_HOME, then ~/.agentd. A node set up under the earlier name keeps using
@@ -206,6 +219,105 @@ async function serve(parsed: Parsed, output: Output): Promise<number> {
 	return 0;
 }
 
+const REMOTE_ACTIONS = ["info", "agents", "exec", "agent", "tool"];
+
+function connect(parsed: Parsed): AgentdClient {
+	const baseUrl = parsed.flags.get("url") ?? process.env.AGENTD_URL;
+	if (!baseUrl) throw new UsageError("Remote commands need --url or $AGENTD_URL.");
+	const tokenFile = parsed.flags.get("token-file") ?? process.env.AGENTD_TOKEN_FILE;
+	let token = process.env.AGENTD_TOKEN;
+	if (tokenFile) {
+		try {
+			token = readFileSync(resolve(tokenFile), "utf8").trim();
+		} catch {
+			throw new UsageError(`Cannot read the token file ${tokenFile}.`);
+		}
+	}
+	if (!token) throw new UsageError("Remote commands need --token-file, $AGENTD_TOKEN_FILE or $AGENTD_TOKEN.");
+	return new AgentdClient({ baseUrl, token });
+}
+
+/** The exit code for a finished remote task, following shell conventions. */
+function exitStatus(task: TaskSnapshot): number {
+	if (task.state === "timed_out") return 124;
+	if (task.state === "killed") return 130;
+	return task.exitCode ?? 1;
+}
+
+function optionalNumber(parsed: Parsed, flag: string): number | undefined {
+	const text = parsed.flags.get(flag);
+	if (text === undefined) return undefined;
+	const value = Number(text);
+	if (!Number.isFinite(value) || value <= 0) throw new UsageError(`--${flag} must be a positive number.`);
+	return value;
+}
+
+async function remote(parsed: Parsed, output: Output): Promise<number> {
+	const action = parsed.positional[1];
+	if (action === undefined || !REMOTE_ACTIONS.includes(action)) {
+		throw new UsageError(`remote needs one of: ${REMOTE_ACTIONS.join(", ")}.`);
+	}
+	const first = parsed.positional[2];
+	const second = parsed.positional[3];
+	if (action === "exec" && !first) throw new UsageError('remote exec needs a command, as one argument: "COMMAND".');
+	if (action === "agent" && (!first || !second)) throw new UsageError('remote agent needs NAME and "PROMPT".');
+	if (action === "tool" && !first) throw new UsageError("remote tool needs a tool name.");
+	let toolArgs: Record<string, unknown> = {};
+	if (action === "tool" && second !== undefined) {
+		let parsedArgs: unknown;
+		try {
+			parsedArgs = JSON.parse(second);
+		} catch {
+			throw new UsageError("remote tool needs its arguments as a JSON object.");
+		}
+		if (typeof parsedArgs !== "object" || parsedArgs === null || Array.isArray(parsedArgs)) {
+			throw new UsageError("remote tool needs its arguments as a JSON object.");
+		}
+		toolArgs = parsedArgs as Record<string, unknown>;
+	}
+
+	const client = connect(parsed);
+	const start = { cwd: parsed.flags.get("cwd"), timeoutMs: optionalNumber(parsed, "timeout-ms") };
+	// Ctrl-C stops the remote task, not only this process.
+	const controller = new AbortController();
+	const interrupt = (): void => controller.abort();
+	process.once("SIGINT", interrupt);
+	const follow = { onStdout: output.out, onStderr: output.err, signal: controller.signal };
+	try {
+		if (action === "info") {
+			const info = await client.info();
+			output.out(`${info.name}  agentd ${info.version}  ${info.platform}/${info.arch}\n`);
+			output.out(`scope: ${info.scope}\ncwd: ${info.cwd}\n`);
+			output.out(`tools: ${info.tools.map((tool) => tool.name).join(", ")}\n`);
+			return 0;
+		}
+		if (action === "agents") {
+			const agents = await client.listAgents();
+			if (agents.length === 0) output.out("No agents.\n");
+			for (const agent of agents) output.out(`${agent.name}  ${agent.description}\n`);
+			return 0;
+		}
+		if (action === "exec") return exitStatus(await client.run(first ?? "", start, follow));
+		if (action === "agent") return exitStatus(await client.runAgent(first ?? "", second ?? "", start, follow));
+
+		const result = await client.tool(first ?? "", toolArgs, start.cwd);
+		const parts =
+			typeof result.content === "string" ? [{ type: "text" as const, text: result.content }] : result.content;
+		for (const part of parts) {
+			const text = part.type === "text" ? part.text : `[${part.mimeType} image, ${part.data.length} base64 characters]`;
+			(result.isError ? output.err : output.out)(`${text}\n`);
+		}
+		return result.isError ? 1 : 0;
+	} catch (error) {
+		if (!(error instanceof AgentdError)) throw error;
+		const where = error.status === 0 ? error.code : `${error.code}, HTTP ${error.status}`;
+		output.err(`agentd: ${error.message} (${where})\n`);
+		return 1;
+	} finally {
+		process.removeListener("SIGINT", interrupt);
+	}
+}
+
 /** Run the CLI. Returns the process exit code. */
 export async function main(argv: string[], output: Output = STANDARD_OUTPUT): Promise<number> {
 	if (argv.includes("--help") || argv.includes("-h")) {
@@ -217,6 +329,7 @@ export async function main(argv: string[], output: Output = STANDARD_OUTPUT): Pr
 		const command = parsed.positional[0];
 		if (command === "serve") return await serve(parsed, output);
 		if (command === "token") return tokenCommand(parsed, output);
+		if (command === "remote") return await remote(parsed, output);
 		if (command === "help") {
 			output.out(USAGE);
 			return 0;

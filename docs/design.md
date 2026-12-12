@@ -3,16 +3,19 @@
 ## Status
 
 Built and tested: the file and search tools, the token store, the task manager,
-agent runs, protection of env files and node state, the JSON API over plain
-HTTP on a loopback address, and the CLI.
-Everything marked **planned** below does not exist yet. That includes TLS, so
-today no other computer can reach a node.
+agent runs, protection of env files and node state, the JSON API, the web debug
+view, the client library and the `agentd remote` commands.
+Everything marked **planned** below does not exist yet. That includes TLS in
+the daemon itself: a node listens on a loopback address over plain HTTP, and
+other computers reach it through a TLS reverse proxy or an SSH tunnel.
 
-Agent runs were tested with a stand-in program. No real agent CLI and no model
-call has been run through a node.
+One node runs behind an nginx reverse proxy with a public certificate. Against
+it, from another machine, the client ran commands, file tools and a jtui agent
+run that made a real model call. That jtui run used no tools; an agent editing
+files through a node has not been tried.
 
-Tested on one machine only: x86-64 Linux with Node 24. macOS and Raspberry Pi
-are untested.
+Tested on x86-64 Linux with Node 24 and on arm64 Linux with Node 22. macOS is
+untested.
 
 ## What it is
 
@@ -84,7 +87,10 @@ One package with no runtime dependency outside Node's standard library.
 | `src/daemon/agents.ts` | The agent programs a node may start | built |
 | `src/daemon/env-file.ts` | Reads the env file whose variables agent runs receive | built |
 | `src/daemon/protect.ts` | Keeps the file tools away from env files and node state | built |
-| `src/main.ts`, `src/cli.ts` | `serve` and `token` commands | built |
+| `src/daemon/events.ts`, `src/daemon/debug-page.ts` | Recent requests in memory, and the page that shows them | built |
+| `src/client/client.ts` | Calls a node over HTTP and follows tasks to the end | built |
+| `src/client/tools.ts` | A node's tools in the shape an agent loop expects | built |
+| `src/main.ts`, `src/cli.ts` | `serve`, `token` and `remote` commands | built |
 | `bin/agentd` | Launcher for the compiled CLI | built |
 
 The sources are TypeScript and are compiled with `tsc` into `dist/`, which is
@@ -140,8 +146,35 @@ A shell command is a task that belongs to the daemon, not to a connection.
 Known limit: a command that leaves a background process running holds its task
 open until that process exits.
 
-**Planned:** a client-side proxy that hides the polling, so that to a model
-`bash` is one blocking call with a persistent working directory.
+The client hides the polling. See the next section.
+
+## Client
+
+The same repository holds the code that calls a node. It uses only Node's
+standard library.
+
+- **Library.** `AgentdClient` wraps the routes: node info, file tools, agents,
+  and tasks. `run` and `runAgent` start a task and follow it to the end with
+  short polls, report output through callbacks, and kill the task on the node
+  when the caller aborts. A refusal becomes an `AgentdError` with the node's
+  error code. It is importable as `agentd/client` from a build.
+- **Tools for an agent loop.** `createRemoteTools` returns the node's seven
+  tools with jtui's names, arguments and result text. `bash` is one blocking
+  call whose working directory persists between calls.
+- **Commands.** `agentd remote info`, `agents`, `exec`, `agent` and `tool` call
+  another node. `exec` and `agent` print output as it arrives and exit with the
+  remote exit code; a timeout exits 124 and Ctrl-C kills the remote task.
+
+The address comes from `--url` or `$AGENTD_URL`. The token comes from
+`--token-file`, `$AGENTD_TOKEN_FILE` or `$AGENTD_TOKEN`, never from the command
+line.
+
+Known limits:
+
+- Output arrives in steps of about two seconds, because a poll returns when the
+  task ends or its wait runs out, not when new output appears.
+- A request that fails in transit is not retried.
+- No agent uses `createRemoteTools` yet. jtui has no option for it.
 
 ## Agent runs
 
@@ -262,18 +295,19 @@ This depends on agent runs.
 | `POST /v1/agents/:name/runs` | exec | Start an agent with a prompt. Read it through the task routes | built |
 | Peer and message routes | exec | See the sections above | planned |
 | `POST /mcp` | token | MCP JSON-RPC, stateless | planned |
-| `GET /debug` | admin, for its data | Web debug view | planned |
+| `GET /debug` | none for the page | Web debug view | built |
+| `GET`, `DELETE /v1/debug/events` | admin | The view's data: recent requests, and clearing them | built |
 
 Request fields use the tools' naming (`timeout_ms`, `wait_ms`). Task snapshots
 use camelCase (`exitCode`, `nextStdoutOffset`).
 
-## Debug view (planned)
+## Debug view
 
 The daemon keeps the most recent requests in memory: who called, which tool,
 the full arguments, the full result, the duration. Nothing is written to disk.
 `/debug` serves one self-contained page that asks for an admin token, then
-polls for new records and shows them live. The buffer is bounded and a flag
-turns recording off. The page sends the token in a header rather than a
+polls for new records and shows them live. The buffer is bounded and
+`--no-debug` turns the view and the recording off. The page sends the token in a header rather than a
 cookie, so another site cannot read the data through the browser.
 
 ## Security
@@ -311,9 +345,18 @@ non-loopback peer since the daemon only listens on loopback).
 State lives in `$AGENTD_HOME`, or `~/.agentd` when that is unset.
 `SETUP.md` is a step-by-step guide for setting up a node.
 
+From another machine, with the node's address and a token file:
+
+```bash
+export AGENTD_URL=https://node.example AGENTD_TOKEN_FILE=~/.agentd/client-token
+bin/agentd remote info
+bin/agentd remote exec "npm test" --cwd project
+bin/agentd remote agent jtui "Fix the failing test." --cwd project
+```
+
 ## Open points
 
 - How two nodes pair: one command on each side, or a single exchange.
-- Whether jtui gains a `--remote` option that uses a client from this
-  repository.
+- Whether jtui gains a `--remote` option that uses `createRemoteTools` from
+  this repository.
 - Whether a Python client ships here or separately.

@@ -294,6 +294,31 @@ authentication throttling counts per client rather than sharing one counter for
 the proxy. The header logic is covered by unit tests on loopback; live traffic
 through a proxy is verified with `/healthz` and `/v1/info`.
 
+## Using a node from another machine
+
+The same program is the client. On the other machine, get a build (step 2),
+put a token in a file that only you can read, and point the client at the
+node's address:
+
+```bash
+mkdir -p ~/.agentd && chmod 700 ~/.agentd
+printf '%s' 'PASTE_TOKEN_HERE' > ~/.agentd/client-token && chmod 600 ~/.agentd/client-token
+export AGENTD_URL=https://node.example AGENTD_TOKEN_FILE=~/.agentd/client-token
+
+bin/agentd remote info
+bin/agentd remote exec "git status" --cwd project
+bin/agentd remote tool read '{"path":"README.md"}' --cwd project
+bin/agentd remote agents
+bin/agentd remote agent jtui "Summarize this project." --cwd project
+```
+
+`--cwd` names a directory on the node, relative to the node's own. `exec` and
+`agent` print output as it arrives, in steps of about two seconds, and exit
+with the remote exit code. Ctrl-C kills the remote task.
+
+These commands were run from x86-64 Linux against a node behind a TLS reverse
+proxy. An agent run calls a model on the node's key.
+
 ## Removing a node
 
 ```bash

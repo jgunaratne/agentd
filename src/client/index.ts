@@ -1,0 +1,12 @@
+export type {
+	AgentSummary,
+	ClientOptions,
+	FollowOptions,
+	NodeInfo,
+	StartOptions,
+	TaskReadOptions,
+	ToolDescriptor,
+} from "./client.ts";
+export { AgentdClient, AgentdError } from "./client.ts";
+export type { RemoteTool, RemoteToolContext, RemoteToolsOptions } from "./tools.ts";
+export { createRemoteTools } from "./tools.ts";
