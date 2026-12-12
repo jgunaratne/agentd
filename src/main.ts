@@ -3,6 +3,7 @@ import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { loadEnvFile } from "./daemon/env-file.ts";
+import { EventLog } from "./daemon/events.ts";
 import { isLoopbackHost, startDaemon } from "./daemon/http.ts";
 import { createPathGuard } from "./daemon/protect.ts";
 import { TaskManager } from "./daemon/tasks.ts";
@@ -32,7 +33,7 @@ const INSTALL_ROOT = fileURLToPath(new URL("..", import.meta.url));
 const USAGE = `agentd ${VERSION}
 
 Usage:
-  agentd serve [--listen HOST:PORT] [--cwd DIR] [--name NAME] [--env-file FILE] [--client-address-header NAME]
+  agentd serve [--listen HOST:PORT] [--cwd DIR] [--name NAME] [--env-file FILE] [--client-address-header NAME] [--no-debug]
   agentd token create --name NAME --scope ${SCOPES.join("|")} [--ttl-days N]
   agentd token list
   agentd token revoke ID
@@ -44,14 +45,18 @@ $REMOTE_AGENT_HOME or ~/.remote-agent until ~/.agentd exists.
 
 class UsageError extends Error {}
 
+const BOOLEAN_FLAGS = new Set(["no-debug"]);
+
 interface Parsed {
 	positional: string[];
 	flags: Map<string, string>;
+	switches: Set<string>;
 }
 
 function parse(argv: string[]): Parsed {
 	const positional: string[] = [];
 	const flags = new Map<string, string>();
+	const switches = new Set<string>();
 	for (let index = 0; index < argv.length; index++) {
 		const argument = argv[index] ?? "";
 		if (!argument.startsWith("--")) {
@@ -63,12 +68,17 @@ function parse(argv: string[]): Parsed {
 			flags.set(argument.slice(2, equals), argument.slice(equals + 1));
 			continue;
 		}
+		const name = argument.slice(2);
+		if (BOOLEAN_FLAGS.has(name)) {
+			switches.add(name);
+			continue;
+		}
 		const value = argv[index + 1];
 		if (value === undefined || value.startsWith("--")) throw new UsageError(`Flag ${argument} needs a value.`);
-		flags.set(argument.slice(2), value);
+		flags.set(name, value);
 		index++;
 	}
-	return { positional, flags };
+	return { positional, flags, switches };
 }
 
 /**
@@ -165,6 +175,7 @@ async function serve(parsed: Parsed, output: Output): Promise<number> {
 	const envFile = resolve(parsed.flags.get("env-file") ?? join(INSTALL_ROOT, ".env"));
 	const agentEnv = loadEnvFile(envFile);
 	const clientAddressHeader = parsed.flags.get("client-address-header")?.toLowerCase();
+	const eventLog = parsed.switches.has("no-debug") ? false : new EventLog();
 	const daemon = await startDaemon({
 		name,
 		version: VERSION,
@@ -175,6 +186,7 @@ async function serve(parsed: Parsed, output: Output): Promise<number> {
 		agentsPath: join(state, "agents.json"),
 		agentEnv,
 		guard: createPathGuard({ envFile, stateDirectory: state }),
+		eventLog,
 		host,
 		port,
 	});

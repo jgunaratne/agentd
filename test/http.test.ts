@@ -416,6 +416,90 @@ describe("agents", () => {
 	});
 });
 
+describe("debug view", () => {
+	it("serves the self-contained HTML page at /debug without auth and reveals no node data", async () => {
+		const reply = await call("GET", "/debug");
+		expect(reply.status).toBe(200);
+		expect(typeof reply.body).toBe("string");
+		expect(reply.body as string).toContain("agentd /debug");
+		expect(reply.body as string).not.toContain("test-node");
+		expect(reply.body as string).not.toContain(workspace);
+	});
+
+	it("requires admin scope for /v1/debug/events", async () => {
+		expect((await call("GET", "/v1/debug/events")).status).toBe(401);
+		expect((await call("GET", "/v1/debug/events", tokens.read)).status).toBe(403);
+		expect((await call("GET", "/v1/debug/events", tokens.write)).status).toBe(403);
+		expect((await call("GET", "/v1/debug/events", tokens.exec)).status).toBe(403);
+		expect((await call("GET", "/v1/debug/events", tokens.admin)).status).toBe(200);
+	});
+
+	it("records requests with caller, args, result, and supports polling and clearing", async () => {
+		await call("GET", "/v1/info", "ra_bad_token");
+		await call("POST", "/v1/tools/write", tokens.write, { args: { path: "note.txt", content: "hi" } });
+		await call("POST", "/v1/tasks", tokens.exec, { command: "echo logged" });
+
+		const first = await call("GET", "/v1/debug/events", tokens.admin);
+		expect(first.status).toBe(200);
+		const payload = first.body as {
+			node: { name: string; version: string; cwd: string };
+			tasks: Array<{ command: string }>;
+			events: Array<{
+				id: number;
+				kind: string;
+				action: string;
+				status: number;
+				caller: { name: string; scope: string } | null;
+				request?: unknown;
+				response?: unknown;
+			}>;
+			latestId: number;
+		};
+		expect(payload.node.name).toBe("test-node");
+		expect(payload.tasks.some((t) => t.command === "echo logged")).toBe(true);
+		expect(payload.events.map((e) => e.action)).toEqual(["auth:failed", "tool:write", "task:start"]);
+		expect(payload.events[0]).toMatchObject({ status: 401, caller: null });
+		expect(payload.events[1]).toMatchObject({
+			status: 200,
+			caller: { name: "writer", scope: "write" },
+			request: { args: { path: "note.txt", content: "hi" } },
+		});
+		expect(payload.events[2]).toMatchObject({
+			status: 200,
+			caller: { name: "runner", scope: "exec" },
+			request: { command: "echo logged" },
+		});
+
+		// Polling /v1/debug/events does not record itself.
+		const pollEmpty = await call("GET", `/v1/debug/events?after=${payload.latestId}`, tokens.admin);
+		expect((pollEmpty.body as { events: unknown[] }).events).toEqual([]);
+
+		// Clearing empties the buffer.
+		expect((await call("DELETE", "/v1/debug/events", tokens.admin)).status).toBe(200);
+		const afterClear = await call("GET", "/v1/debug/events", tokens.admin);
+		expect((afterClear.body as { events: unknown[] }).events).toEqual([]);
+	});
+
+	it("returns 404 for /debug and /v1/debug/events when disabled", async () => {
+		const quiet = await startDaemon({
+			name: "quiet-node",
+			version: "0.0.0",
+			tokens: store,
+			tasks,
+			defaultCwd: workspace,
+			eventLog: false,
+			host: "127.0.0.1",
+			port: 0,
+		});
+		try {
+			expect((await call("GET", "/debug", undefined, undefined, quiet.url)).status).toBe(404);
+			expect((await call("GET", "/v1/debug/events", tokens.admin, undefined, quiet.url)).status).toBe(404);
+		} finally {
+			await quiet.close();
+		}
+	});
+});
+
 describe("startDaemon", () => {
 	it("refuses a non-loopback address while TLS is missing", async () => {
 		await expect(

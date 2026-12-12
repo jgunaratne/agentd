@@ -3,6 +3,8 @@ import { arch, platform } from "node:os";
 import { resolve } from "node:path";
 import { FILE_TOOLS, type JsonSchema, type PathGuard, type ToolScope } from "../tools/index.ts";
 import { AgentConfigError, type AgentDefinition, buildArgv, loadAgents, MAX_PROMPT_CHARS } from "./agents.ts";
+import { DEBUG_PAGE_HTML } from "./debug-page.ts";
+import { type EventCaller, type EventKind, EventLog } from "./events.ts";
 import { TaskLimitError, type TaskManager, type TaskSnapshot } from "./tasks.ts";
 import { type Scope, scopeAllows, type TokenRecord, type TokenStore } from "./tokens.ts";
 
@@ -34,6 +36,8 @@ export interface DaemonOptions {
 	agentEnv?: Record<string, string>;
 	/** Keeps the file tools away from keys and from the node's own state. */
 	guard?: PathGuard;
+	/** In-memory log of recent requests for /debug. Pass false to disable /debug. */
+	eventLog?: EventLog | false;
 }
 
 export interface ListenOptions extends DaemonOptions {
@@ -141,14 +145,58 @@ function clientAddress(request: IncomingMessage, headerName: string | undefined)
 	return last && last.length > 0 ? last : peer;
 }
 
-/** Build the handler for one node. Every route except /healthz needs a token. */
+/** Build the handler for one node. Every route except /healthz and /debug needs a token. */
 export function createRequestHandler(
 	options: DaemonOptions,
 ): (request: IncomingMessage, response: ServerResponse) => void {
 	const maxBodyBytes = options.maxBodyBytes ?? DEFAULT_MAX_BODY_BYTES;
 	const maxAuthFailures = options.maxAuthFailures ?? DEFAULT_MAX_AUTH_FAILURES;
 	const clientAddressHeader = options.clientAddressHeader?.trim().toLowerCase() || undefined;
+	const eventLog = options.eventLog === false ? undefined : (options.eventLog ?? new EventLog());
+	const nodeStartedAt = Date.now();
 	const failures = new Map<string, { count: number; resetAt: number }>();
+
+	interface AuditContext {
+		startedAt: number;
+		method: string;
+		path: string;
+		address: string;
+		kind: EventKind;
+		action: string;
+		caller: EventCaller | null;
+		request?: unknown;
+		recordable: boolean;
+		recorded: boolean;
+	}
+
+	function recordAudit(audit: AuditContext, status: number, responseBody?: unknown): void {
+		if (!eventLog || !audit.recordable || audit.recorded) return;
+		audit.recorded = true;
+		eventLog.record({
+			timestamp: audit.startedAt,
+			durationMs: Date.now() - audit.startedAt,
+			method: audit.method,
+			path: audit.path,
+			status,
+			kind: audit.kind,
+			action: audit.action,
+			address: audit.address,
+			caller: audit.caller,
+			request: audit.request,
+			response: responseBody,
+		});
+	}
+
+	function replyJson(
+		response: ServerResponse,
+		audit: AuditContext,
+		status: number,
+		body: unknown,
+		headers: Record<string, string> = {},
+	): void {
+		recordAudit(audit, status, body);
+		sendJson(response, status, body, headers);
+	}
 
 	/**
 	 * A valid token always passes, so nobody can lock a real caller out by
@@ -209,13 +257,17 @@ export function createRequestHandler(
 		caller: TokenRecord,
 		request: IncomingMessage,
 		response: ServerResponse,
+		audit: AuditContext,
 	): Promise<void> {
+		audit.kind = "tool";
+		audit.action = `tool:${name}`;
 		const tool = FILE_TOOLS.find((candidate) => candidate.name === name);
 		if (!tool) {
 			throw new HttpError(404, "unknown_tool", `No tool named "${name}". Commands run through /v1/tasks.`);
 		}
 		requireScope(caller, tool.scope);
 		const body = await readJson(request, maxBodyBytes);
+		audit.request = body;
 		const args = body.args ?? {};
 		if (typeof args !== "object" || args === null || Array.isArray(args)) {
 			throw new HttpError(400, "bad_args", "args must be a JSON object.");
@@ -223,7 +275,10 @@ export function createRequestHandler(
 		const given = args as Record<string, unknown>;
 		const missing = (tool.parameters.required ?? []).filter((key) => given[key] === undefined);
 		if (missing.length > 0) {
-			sendJson(response, 200, { content: `Missing required argument(s): ${missing.join(", ")}`, isError: true });
+			replyJson(response, audit, 200, {
+				content: `Missing required argument(s): ${missing.join(", ")}`,
+				isError: true,
+			});
 			return;
 		}
 
@@ -238,37 +293,90 @@ export function createRequestHandler(
 				signal: controller.signal,
 				guard: options.guard,
 			});
-			sendJson(response, 200, output);
+			replyJson(response, audit, 200, output);
 		} catch (error) {
 			const message = error instanceof Error ? error.message : String(error);
-			sendJson(response, 200, { content: message, isError: true });
+			replyJson(response, audit, 200, { content: message, isError: true });
 		}
 	}
 
-	async function route(request: IncomingMessage, response: ServerResponse): Promise<void> {
+	async function route(request: IncomingMessage, response: ServerResponse, audit: AuditContext): Promise<void> {
 		const url = new URL(request.url ?? "/", "http://localhost");
 		const segments = url.pathname.split("/").filter((segment) => segment.length > 0);
 		const method = request.method ?? "GET";
 
 		if (method === "GET" && url.pathname === "/healthz") {
+			audit.recordable = false;
 			response.writeHead(200, { "content-type": "text/plain; charset=utf-8", "cache-control": "no-store" });
 			response.end("ok");
 			return;
 		}
+		if (method === "GET" && (url.pathname === "/debug" || url.pathname === "/debug/")) {
+			audit.recordable = false;
+			if (!eventLog) throw new HttpError(404, "not_found", "No such route.");
+			response.writeHead(200, {
+				"content-type": "text/html; charset=utf-8",
+				"content-length": Buffer.byteLength(DEBUG_PAGE_HTML),
+				"cache-control": "no-store",
+			});
+			response.end(DEBUG_PAGE_HTML);
+			return;
+		}
 		if (segments[0] !== "v1") throw new HttpError(404, "not_found", "No such route.");
 
-		const caller = authenticate(request);
 		const resource = segments[1];
 		const id = segments[2];
+		if (resource === "debug") audit.recordable = false;
+
+		let caller: TokenRecord;
+		try {
+			caller = authenticate(request);
+		} catch (error) {
+			audit.kind = "auth";
+			audit.action = "auth:failed";
+			throw error;
+		}
+		audit.caller = { id: caller.id, name: caller.name, scope: caller.scope };
+
+		if (resource === "debug" && id === "events" && segments.length === 3) {
+			if (!eventLog) throw new HttpError(404, "not_found", "No such route.");
+			requireScope(caller, "admin");
+			if (method === "GET") {
+				const after = queryNumber(url.searchParams.get("after"));
+				const limit = queryNumber(url.searchParams.get("limit"));
+				sendJson(response, 200, {
+					node: {
+						name: options.name,
+						version: options.version,
+						platform: platform(),
+						arch: arch(),
+						cwd: options.defaultCwd,
+						startedAt: nodeStartedAt,
+						uptimeMs: Date.now() - nodeStartedAt,
+					},
+					tasks: options.tasks.list(),
+					events: eventLog.list({ after, limit }),
+					latestId: eventLog.latestId,
+				});
+				return;
+			}
+			if (method === "DELETE") {
+				eventLog.clear();
+				sendJson(response, 200, { cleared: true, latestId: eventLog.latestId });
+				return;
+			}
+		}
 
 		if (resource === "info" && method === "GET" && segments.length === 2) {
+			audit.kind = "info";
+			audit.action = "info";
 			const tools: ToolDescriptor[] = FILE_TOOLS.map((tool) => ({
 				name: tool.name,
 				description: tool.description,
 				scope: tool.scope,
 				parameters: tool.parameters,
 			}));
-			sendJson(response, 200, {
+			replyJson(response, audit, 200, {
 				name: options.name,
 				version: options.version,
 				platform: platform(),
@@ -281,14 +389,17 @@ export function createRequestHandler(
 		}
 
 		if (resource === "tools" && method === "POST" && id !== undefined && segments.length === 3) {
-			await runTool(id, caller, request, response);
+			await runTool(id, caller, request, response, audit);
 			return;
 		}
 
 		if (resource === "tasks") {
+			audit.kind = "task";
 			requireScope(caller, "exec");
 			if (method === "POST" && segments.length === 2) {
+				audit.action = "task:start";
 				const body = await readJson(request, maxBodyBytes);
+				audit.request = body;
 				if (typeof body.command !== "string" || body.command.length === 0) {
 					throw new HttpError(400, "bad_args", "command must be a non-empty string.");
 				}
@@ -301,14 +412,16 @@ export function createRequestHandler(
 					}),
 				);
 				await options.tasks.wait(started.id, clampNumber(body.wait_ms, DEFAULT_WAIT_MS, 0, MAX_WAIT_MS));
-				sendJson(response, 200, options.tasks.snapshot(started.id));
+				replyJson(response, audit, 200, options.tasks.snapshot(started.id));
 				return;
 			}
 			if (method === "GET" && segments.length === 2) {
-				sendJson(response, 200, { tasks: options.tasks.list() });
+				audit.action = "task:list";
+				replyJson(response, audit, 200, { tasks: options.tasks.list() });
 				return;
 			}
 			if (id !== undefined && segments.length === 3 && (method === "GET" || method === "DELETE")) {
+				audit.action = method === "DELETE" ? `task:kill:${id}` : `task:read:${id}`;
 				if (!options.tasks.snapshot(id)) throw new HttpError(404, "unknown_task", `No task with id "${id}".`);
 				if (method === "DELETE") {
 					options.tasks.kill(id);
@@ -317,8 +430,9 @@ export function createRequestHandler(
 					const waitMs = clampNumber(queryNumber(url.searchParams.get("wait_ms")), 0, 0, MAX_WAIT_MS);
 					await options.tasks.wait(id, waitMs);
 				}
-				sendJson(
+				replyJson(
 					response,
+					audit,
 					200,
 					options.tasks.snapshot(id, {
 						stdoutOffset: queryNumber(url.searchParams.get("stdout_offset")),
@@ -330,18 +444,22 @@ export function createRequestHandler(
 		}
 
 		if (resource === "agents") {
+			audit.kind = "agent";
 			requireScope(caller, "exec");
 			const agents = agentsOnThisNode();
 			if (method === "GET" && segments.length === 2) {
-				sendJson(response, 200, {
+				audit.action = "agent:list";
+				replyJson(response, audit, 200, {
 					agents: agents.map((agent) => ({ name: agent.name, description: agent.description })),
 				});
 				return;
 			}
 			if (method === "POST" && id !== undefined && segments[3] === "runs" && segments.length === 4) {
+				audit.action = `agent:${id}`;
 				const agent = agents.find((candidate) => candidate.name === id);
 				if (!agent) throw new HttpError(404, "unknown_agent", `This node has no agent named "${id}".`);
 				const body = await readJson(request, maxBodyBytes);
+				audit.request = body;
 				const prompt = body.prompt;
 				if (typeof prompt !== "string" || prompt.length === 0) {
 					throw new HttpError(400, "bad_args", "prompt must be a non-empty string.");
@@ -359,7 +477,7 @@ export function createRequestHandler(
 					}),
 				);
 				await options.tasks.wait(started.id, clampNumber(body.wait_ms, 0, 0, MAX_WAIT_MS));
-				sendJson(response, 200, options.tasks.snapshot(started.id));
+				replyJson(response, audit, 200, options.tasks.snapshot(started.id));
 				return;
 			}
 		}
@@ -368,7 +486,20 @@ export function createRequestHandler(
 	}
 
 	return (request, response) => {
-		route(request, response).catch((error: unknown) => {
+		const rawUrl = request.url ?? "/";
+		const path = rawUrl.split("?")[0] ?? "/";
+		const audit: AuditContext = {
+			startedAt: Date.now(),
+			method: request.method ?? "GET",
+			path,
+			address: clientAddress(request, clientAddressHeader),
+			kind: "other",
+			action: path,
+			caller: null,
+			recordable: true,
+			recorded: false,
+		};
+		route(request, response, audit).catch((error: unknown) => {
 			if (response.headersSent) {
 				response.end();
 				return;
@@ -377,11 +508,11 @@ export function createRequestHandler(
 				const headers: Record<string, string> = error.status === 401 ? { "www-authenticate": "Bearer" } : {};
 				// The request body may be unread, so do not reuse the connection.
 				if (error.status === 413) headers.connection = "close";
-				sendJson(response, error.status, { error: { code: error.code, message: error.message } }, headers);
+				replyJson(response, audit, error.status, { error: { code: error.code, message: error.message } }, headers);
 				return;
 			}
 			const message = error instanceof Error ? error.message : String(error);
-			sendJson(response, 500, { error: { code: "internal", message } });
+			replyJson(response, audit, 500, { error: { code: "internal", message } });
 		});
 	};
 }
