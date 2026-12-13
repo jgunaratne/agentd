@@ -146,6 +146,7 @@ npm run build   # compile TypeScript to dist/
 ## Docs
 
 - [SETUP.md](SETUP.md) — step-by-step node setup and systemd service guide
+- [skills/agentd/SKILL.md](skills/agentd/SKILL.md) — instructions a coding agent can load to work on a node
 - [docs/design.md](docs/design.md) — architecture, security model, what is built and what is not
 
 ## License
