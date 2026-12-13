@@ -3,6 +3,7 @@ import { homedir, hostname } from "node:os";
 import { join, resolve } from "node:path";
 import { fileURLToPath } from "node:url";
 import { AgentdClient, AgentdError } from "./client/client.ts";
+import { ClientTokenStore, normalizeServerKey, parseTokenFileContent } from "./client/tokens.ts";
 import { loadEnvFile } from "./daemon/env-file.ts";
 import { EventLog } from "./daemon/events.ts";
 import { isLoopbackHost, startDaemon } from "./daemon/http.ts";
@@ -55,9 +56,15 @@ Usage:
   agentd remote peers
   agentd remote say "TEXT"
   agentd remote messages [--after ID]
+  agentd remote token set --url URL [--token-file FILE]
+  agentd remote token list
+  agentd remote token remove URL
 
 Remote commands call another node. They need its address in --url or
-$AGENTD_URL, and a token in --token-file, $AGENTD_TOKEN_FILE or $AGENTD_TOKEN.
+$AGENTD_URL, and a token in --token-file, $AGENTD_TOKEN_FILE, $AGENTD_TOKEN,
+or ~/.agentd/client-tokens.json (managed with "agentd remote token"). A token
+file may hold either a single token or a JSON object mapping server URLs to
+tokens.
 --cwd names a directory on that node. exec and agent print output as it
 arrives and exit with the remote exit code.
 
@@ -267,22 +274,101 @@ async function serve(parsed: Parsed, output: Output): Promise<number> {
 	return exitCode;
 }
 
-const REMOTE_ACTIONS = ["info", "agents", "exec", "agent", "tool", "revise", "peers", "say", "messages"];
+const REMOTE_ACTIONS = ["info", "agents", "exec", "agent", "tool", "revise", "peers", "say", "messages", "token"];
+
+function readTokenForUrl(path: string, baseUrl: string): string {
+	let raw: string;
+	try {
+		raw = readFileSync(resolve(path), "utf8");
+	} catch {
+		throw new UsageError(`Cannot read the token file ${path}.`);
+	}
+	let token: string | undefined;
+	try {
+		token = parseTokenFileContent(raw, baseUrl);
+	} catch (error) {
+		const message = error instanceof Error ? error.message : String(error);
+		throw new UsageError(`Cannot parse the token file ${path}: ${message}`);
+	}
+	if (!token) throw new UsageError(`No token for ${baseUrl} in ${path}.`);
+	return token;
+}
+
+function resolveRemoteToken(parsed: Parsed, baseUrl: string): string {
+	const flagTokenFile = parsed.flags.get("token-file");
+	if (flagTokenFile) return readTokenForUrl(flagTokenFile, baseUrl);
+
+	const envToken = process.env.AGENTD_TOKEN?.trim();
+	if (envToken) return envToken;
+
+	const envTokenFile = process.env.AGENTD_TOKEN_FILE;
+	if (envTokenFile) return readTokenForUrl(envTokenFile, baseUrl);
+
+	const state = stateDirectory(parsed.flags);
+	const stored = new ClientTokenStore(join(state, "client-tokens.json")).get(baseUrl);
+	if (stored) return stored;
+
+	const fallbackFile = join(state, "client-token");
+	if (existsSync(fallbackFile)) {
+		const fallback = parseTokenFileContent(readFileSync(fallbackFile, "utf8"), baseUrl);
+		if (fallback) return fallback;
+	}
+
+	throw new UsageError(
+		`Remote commands need a token for ${baseUrl}. Save one with "agentd remote token set --url ${baseUrl}", or pass --token-file, $AGENTD_TOKEN_FILE or $AGENTD_TOKEN.`,
+	);
+}
 
 function connect(parsed: Parsed): AgentdClient {
 	const baseUrl = parsed.flags.get("url") ?? process.env.AGENTD_URL;
 	if (!baseUrl) throw new UsageError("Remote commands need --url or $AGENTD_URL.");
-	const tokenFile = parsed.flags.get("token-file") ?? process.env.AGENTD_TOKEN_FILE;
-	let token = process.env.AGENTD_TOKEN;
-	if (tokenFile) {
-		try {
-			token = readFileSync(resolve(tokenFile), "utf8").trim();
-		} catch {
-			throw new UsageError(`Cannot read the token file ${tokenFile}.`);
-		}
-	}
-	if (!token) throw new UsageError("Remote commands need --token-file, $AGENTD_TOKEN_FILE or $AGENTD_TOKEN.");
+	const token = resolveRemoteToken(parsed, baseUrl);
 	return new AgentdClient({ baseUrl, token, node: parsed.flags.get("node") });
+}
+
+function remoteTokenCommand(parsed: Parsed, output: Output): number {
+	const store = new ClientTokenStore(join(stateDirectory(parsed.flags), "client-tokens.json"));
+	const action = parsed.positional[2];
+
+	if (action === "list") {
+		const urls = store.list();
+		if (urls.length === 0) output.out("No client tokens.\n");
+		for (const url of urls) output.out(`${url}\n`);
+		return 0;
+	}
+
+	if (action === "set") {
+		const url = parsed.flags.get("url") ?? parsed.positional[3] ?? process.env.AGENTD_URL;
+		if (!url) throw new UsageError("remote token set needs --url.");
+		const tokenFile = parsed.flags.get("token-file");
+		let token: string | undefined;
+		if (tokenFile) {
+			token = readTokenForUrl(tokenFile, url);
+		} else if (process.env.AGENTD_TOKEN?.trim()) {
+			token = process.env.AGENTD_TOKEN.trim();
+		} else if (!process.stdin.isTTY) {
+			token = readFileSync(0, "utf8").trim();
+		} else {
+			throw new UsageError("remote token set needs --token-file, $AGENTD_TOKEN, or a token on stdin.");
+		}
+		if (!token) throw new UsageError("Token cannot be empty.");
+		const key = store.set(url, token);
+		output.out(`Saved token for ${key}.\n`);
+		return 0;
+	}
+
+	if (action === "remove") {
+		const url = parsed.flags.get("url") ?? parsed.positional[3];
+		if (!url) throw new UsageError("remote token remove needs a URL.");
+		if (!store.remove(url)) {
+			output.err(`agentd: no client token for ${url}.\n`);
+			return 1;
+		}
+		output.out(`Removed token for ${normalizeServerKey(url)}.\n`);
+		return 0;
+	}
+
+	throw new UsageError("remote token needs one of: set, list, remove.");
 }
 
 function readTokenFile(path: string | undefined): string {
@@ -357,6 +443,7 @@ async function remote(parsed: Parsed, output: Output): Promise<number> {
 	if (action === undefined || !REMOTE_ACTIONS.includes(action)) {
 		throw new UsageError(`remote needs one of: ${REMOTE_ACTIONS.join(", ")}.`);
 	}
+	if (action === "token") return remoteTokenCommand(parsed, output);
 	const first = parsed.positional[2];
 	const second = parsed.positional[3];
 	if (action === "exec" && !first) throw new UsageError('remote exec needs a command, as one argument: "COMMAND".');

@@ -16,8 +16,13 @@ You need two things from the user: the node's address and a token.
 
 ```bash
 export AGENTD_URL=https://node.example          # the node's HTTPS address
-export AGENTD_TOKEN_FILE=~/.agentd/client-token  # file holding the token, mode 600
+export AGENTD_TOKEN_FILE=~/.agentd/client-token  # optional when ~/.agentd/client-tokens.json has the URL
 ```
+
+To keep tokens for multiple nodes on one machine, store each one in
+`~/.agentd/client-tokens.json` with `bin/agentd remote token set --url URL`
+(reading the token from `--token-file` or stdin) and omit `AGENTD_TOKEN_FILE`;
+`agentd remote` picks the token matching `--url` / `$AGENTD_URL` automatically.
 
 If either is missing, ask the user. Only they can create a token, by running
 `bin/agentd token create --name NAME --scope exec` on the node. Do not try to

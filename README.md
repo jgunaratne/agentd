@@ -47,10 +47,13 @@ Optional `serve` flags:
 
 ### 3. Call a node from another machine
 
-```bash
-export AGENTD_URL=https://node.example
-export AGENTD_TOKEN_FILE=~/.agentd/client-token
+Save a token per server in `~/.agentd/client-tokens.json` (mode `600`), or point `AGENTD_TOKEN_FILE` at a single-token file or JSON map:
 
+```bash
+printf '%s\n' "$TOKEN" | bin/agentd remote token set --url https://node.example
+bin/agentd remote token list
+
+export AGENTD_URL=https://node.example
 bin/agentd remote info
 bin/agentd remote agents
 bin/agentd remote exec "npm test" --cwd my-project
