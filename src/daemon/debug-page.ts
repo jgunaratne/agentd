@@ -14,402 +14,162 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
 <style>
   :root {
     --bg: #000000;
-    --panel: #0a0a0a;
-    --panel-2: #141414;
-    --border: #333333;
     --text: #d0d0d0;
     --muted: #808080;
     --accent: #5fd7ff;
     --ok: #5fff87;
     --warn: #ffd75f;
     --err: #ff5f5f;
-    --mono: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "DejaVu Sans Mono", monospace;
-    --sans: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "DejaVu Sans Mono", monospace;
   }
-  * { box-sizing: border-box; }
-  body {
-    margin: 0;
+  /* A terminal has one font, one size and one weight. Everything inherits them. */
+  html {
+    font-family: ui-monospace, SFMono-Regular, Menlo, Monaco, Consolas, "Liberation Mono", "DejaVu Sans Mono", monospace;
+    font-size: 14px;
+    line-height: 1.4;
     background: var(--bg);
     color: var(--text);
-    font-family: var(--mono);
-    font-size: 13px;
-    line-height: 1.45;
   }
-  header {
-    display: flex;
-    flex-wrap: wrap;
-    align-items: center;
-    gap: 12px;
-    padding: 12px 16px;
-    background: var(--panel);
-    border-bottom: 1px solid var(--border);
-    position: sticky;
-    top: 0;
-    z-index: 10;
-  }
-  h1 {
+  * {
+    box-sizing: border-box;
     margin: 0;
-    font-size: 16px;
-    font-family: var(--mono);
-    letter-spacing: 0.02em;
-  }
-  h1::before { content: "$ "; color: var(--ok); }
-  h1::after {
-    content: "";
-    display: inline-block;
-    width: 0.6em;
-    height: 1em;
-    margin-left: 0.3em;
-    vertical-align: text-bottom;
-    background: var(--ok);
-    animation: cursorBlink 1.1s steps(1) infinite;
-  }
-  @keyframes cursorBlink { 50% { opacity: 0; } }
-  @media (prefers-reduced-motion: reduce) { h1::after { animation: none; } }
-  ::selection { background: var(--ok); color: var(--bg); }
-  .status-dot {
-    width: 9px;
-    height: 9px;
-    border-radius: 50%;
-    background: var(--muted);
-    display: inline-block;
-  }
-  .status-dot.live { background: var(--ok); }
-  .status-dot.error { background: var(--err); }
-  .auth-form {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    margin-left: auto;
-    flex-wrap: wrap;
-  }
-  input, select, button {
+    padding: 0;
+    border: 0;
+    border-radius: 0;
     font: inherit;
+    scrollbar-width: none;
+  }
+  ::-webkit-scrollbar { display: none; }
+  ::selection { background: var(--text); color: var(--bg); }
+  body { padding: 0 1ch 1.4em; }
+  .line { display: flex; flex-wrap: wrap; column-gap: 2ch; }
+  .gap { margin-top: 1.4em; }
+  .muted, .c-muted { color: var(--muted); }
+  .c-ok { color: var(--ok); }
+  .c-warn { color: var(--warn); }
+  .c-err { color: var(--err); }
+  .c-run { color: var(--accent); }
+  header { position: sticky; top: 0; background: var(--bg); z-index: 1; }
+  h1::before { content: "$ "; color: var(--ok); }
+  h1::after { content: "█"; color: var(--ok); animation: blink 1.1s steps(1) infinite; }
+  @keyframes blink { 50% { opacity: 0; } }
+  .status-dot { color: var(--muted); }
+  .status-dot.live { color: var(--ok); }
+  .status-dot.error { color: var(--err); }
+  input {
+    background: none;
     color: var(--text);
-    background: var(--bg);
-    border: 1px solid var(--border);
-    border-radius: 0;
-    padding: 6px 10px;
+    caret-color: var(--ok);
+    outline: none;
   }
-  input[type="password"], input[type="search"] { font-family: var(--mono); font-size: 13px; }
+  input::placeholder { color: var(--muted); }
+  input::-webkit-search-cancel-button { display: none; }
   button {
-    cursor: pointer;
-    background: var(--panel-2);
-  }
-  button:hover { border-color: var(--accent); }
-  button.primary { background: #005f87; border-color: #00afd7; }
-  button.danger:hover { border-color: var(--err); color: var(--err); }
-  button:disabled { opacity: 0.5; cursor: default; }
-  .meta-bar {
-    display: flex;
-    flex-wrap: wrap;
-    gap: 16px;
-    padding: 8px 16px;
-    background: var(--panel-2);
-    border-bottom: 1px solid var(--border);
-    font-family: var(--mono);
-    font-size: 12px;
-    color: var(--muted);
-  }
-  .meta-bar strong { color: var(--text); font-weight: 600; }
-  .error-banner {
-    display: none;
-    padding: 10px 16px;
-    background: rgba(255, 95, 95, 0.14);
-    border-bottom: 1px solid var(--err);
-    color: #ffafaf;
-    font-family: var(--mono);
-    font-size: 13px;
-  }
-  main {
-    display: grid;
-    grid-template-columns: 360px 1fr;
-    gap: 16px;
-    padding: 16px;
-    max-width: 1600px;
-    margin: 0 auto;
-  }
-  @media (max-width: 980px) {
-    main { grid-template-columns: 1fr; }
-  }
-  section {
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 0;
-    overflow: hidden;
-    display: flex;
-    flex-direction: column;
-    min-width: 0;
-  }
-  .section-head {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    padding: 10px 12px;
-    background: var(--panel-2);
-    border-bottom: 1px solid var(--border);
-    font-weight: 600;
-    font-size: 13px;
-    flex-wrap: wrap;
-  }
-  .toolbar {
-    display: flex;
-    gap: 8px;
-    align-items: center;
-    flex-wrap: wrap;
-  }
-  .list {
-    overflow-y: auto;
-    max-height: calc(100vh - 210px);
-  }
-  .empty {
-    padding: 24px 16px;
-    color: var(--muted);
-    text-align: center;
-    font-family: var(--mono);
-    font-size: 13px;
-  }
-  .task-item {
-    padding: 10px 12px;
-    border-bottom: 1px solid var(--border);
-    cursor: pointer;
-  }
-  .task-item:hover, .task-item.selected { background: rgba(95, 215, 255, 0.08); }
-  .task-row {
-    display: flex;
-    align-items: center;
-    justify-content: space-between;
-    gap: 8px;
-    margin-bottom: 4px;
-  }
-  .task-cmd {
-    font-family: var(--mono);
-    font-size: 12px;
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  .task-meta {
-    font-family: var(--mono);
-    font-size: 11px;
-    color: var(--muted);
-  }
-  .task-detail {
-    display: none;
-    border-top: 1px solid var(--border);
-    padding: 10px 12px;
-    background: var(--bg);
-  }
-  .task-detail.open { display: block; }
-  .event-item {
-    border-bottom: 1px solid var(--border);
-  }
-  .event-summary {
-    display: grid;
-    grid-template-columns: 78px 54px 1fr auto auto;
-    gap: 8px;
-    align-items: center;
-    padding: 8px 12px;
-    cursor: pointer;
-    font-family: var(--mono);
-    font-size: 12px;
-  }
-  .event-summary:hover { background: rgba(255, 255, 255, 0.03); }
-  .event-body {
-    display: none;
-    padding: 10px 12px 12px;
-    background: var(--bg);
-    border-top: 1px dashed var(--border);
-  }
-  .event-item.open .event-body { display: block; }
-  .badge {
-    display: inline-block;
-    padding: 1px 6px;
-    border-radius: 0;
-    font-family: var(--mono);
-    font-size: 11px;
-    font-weight: 600;
-    text-align: center;
-  }
-  .b-ok { background: rgba(95, 255, 135, 0.16); color: var(--ok); }
-  .b-warn { background: rgba(255, 215, 95, 0.18); color: var(--warn); }
-  .b-err { background: rgba(255, 95, 95, 0.18); color: var(--err); }
-  .b-run { background: rgba(95, 215, 255, 0.18); color: var(--accent); }
-  .b-muted { background: rgba(128, 128, 128, 0.18); color: var(--muted); }
-  .caller { color: var(--muted); font-size: 11px; }
-  .dur { color: var(--muted); font-size: 11px; text-align: right; min-width: 52px; }
-  .action-text {
-    white-space: nowrap;
-    overflow: hidden;
-    text-overflow: ellipsis;
-  }
-  pre {
-    margin: 6px 0 0;
-    padding: 8px 10px;
-    background: var(--panel);
-    border: 1px solid var(--border);
-    border-radius: 0;
-    font-family: var(--mono);
-    font-size: 12px;
-    overflow-x: auto;
-    max-height: 360px;
-    white-space: pre-wrap;
-    word-break: break-word;
-  }
-  .label {
-    font-family: var(--mono);
-    font-size: 11px;
-    color: var(--muted);
-    margin-top: 8px;
-  }
-  .label:first-child { margin-top: 0; }
-  section.topology {
-    grid-column: 1 / -1;
-  }
-  .topo-wrap {
-    position: relative;
-    background: var(--bg);
-    min-height: 84px;
-    overflow-x: auto;
-  }
-  #topoSvg {
-    display: block;
-    width: 100%;
-    min-width: 680px;
-    height: auto;
-  }
-  .topo-legend {
-    display: flex;
-    gap: 12px;
-    align-items: center;
-    font-family: var(--mono);
-    font-size: 11px;
-    color: var(--muted);
-    font-weight: 400;
-  }
-  .legend-item {
-    display: inline-flex;
-    align-items: center;
-    gap: 5px;
-  }
-  .legend-dot {
-    width: 8px;
-    height: 8px;
-    border-radius: 50%;
-    display: inline-block;
-  }
-  .topo-node { cursor: pointer; }
-  .topo-node:hover .node-box { stroke: var(--accent); }
-  .topo-node.selected .node-box { stroke: var(--accent); stroke-width: 2.2; }
-  .node-title {
-    fill: var(--text);
-    font-family: var(--mono);
-    font-size: 12px;
-    font-weight: 600;
-  }
-  .node-sub {
-    fill: var(--muted);
-    font-family: var(--mono);
-    font-size: 10px;
-  }
-  .edge-active {
-    stroke-dasharray: 6 6;
-    animation: flowDash 1.2s linear infinite;
-  }
-  @keyframes flowDash {
-    from { stroke-dashoffset: 24; }
-    to { stroke-dashoffset: 0; }
-  }
-  @keyframes ringPulse {
-    0% { opacity: 0.7; transform: scale(1); }
-    100% { opacity: 0; transform: scale(1.18); }
-  }
-  .filter-chip {
-    display: none;
-    align-items: center;
-    gap: 6px;
-    padding: 2px 8px;
-    border-radius: 0;
-    background: rgba(95, 215, 255, 0.16);
-    border: 1px solid var(--accent);
+    background: none;
     color: var(--accent);
-    font-family: var(--mono);
-    font-size: 11px;
     cursor: pointer;
+    outline: none;
   }
-  .filter-chip.visible { display: inline-flex; }
+  button::before { content: "["; }
+  button::after { content: "]"; }
+  button:hover:not(:disabled), button:focus-visible, .click:focus-visible {
+    background: var(--text);
+    color: var(--bg);
+    outline: none;
+  }
+  button.on { color: var(--ok); }
+  button:disabled { color: var(--muted); cursor: default; }
+  .error-banner { display: none; color: var(--err); }
+  .click { cursor: pointer; }
+  .row { display: grid; column-gap: 1ch; }
+  .row > * { white-space: pre; overflow: hidden; text-overflow: ellipsis; min-width: 0; }
+  .row.click:hover, .row.click:hover *, .cell.click:hover, .cell.click:hover * {
+    background: var(--text);
+    color: var(--bg);
+  }
+  .task-item { grid-template-columns: 1ch 9ch 8ch 9ch minmax(0, 1fr) auto; }
+  .event-summary { grid-template-columns: 1ch 8ch 3ch minmax(0, 1fr) auto 8ch; }
+  .right { text-align: right; }
+  .topo-row { grid-template-columns: minmax(0, 46ch) 3ch minmax(0, 32ch) 3ch minmax(0, 1fr); }
+  .cell { display: flex; column-gap: 1ch; }
+  .cell > * { white-space: pre; }
+  .cell > .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+  .fresh { animation: blink 0.3s steps(1) 4; }
+  .task-detail { display: none; }
+  .task-detail.open { display: block; }
+  .event-body { display: none; padding-left: 2ch; }
+  .event-item.open .event-body { display: block; }
+  pre { white-space: pre-wrap; word-break: break-word; }
+  @media (prefers-reduced-motion: reduce) {
+    h1::after, .fresh { animation: none; }
+  }
 </style>
 </head>
 <body>
 <header>
-  <span id="dot" class="status-dot"></span>
-  <h1>agentd /debug</h1>
-  <form id="authForm" class="auth-form">
-    <input id="tokenInput" type="password" placeholder="admin bearer token" autocomplete="off" size="34">
-    <button id="connectBtn" class="primary" type="submit">Connect</button>
-    <button id="forgetBtn" type="button" disabled>Forget</button>
-    <button id="pauseBtn" type="button" disabled>Pause</button>
-    <button id="clearBtn" type="button" class="danger" disabled>Clear</button>
+  <div class="line">
+    <h1>agentd /debug</h1>
+  </div>
+  <div id="metaBar" class="line">
+    <span><span id="dot" class="status-dot">&#9679;</span> <span id="mStatus">disconnected</span></span>
+    <span><span class="muted">node</span> <span id="mNode">-</span></span>
+    <span><span class="muted">version</span> <span id="mVersion">-</span></span>
+    <span><span class="muted">platform</span> <span id="mPlatform">-</span></span>
+    <span><span class="muted">cwd</span> <span id="mCwd">-</span></span>
+    <span><span class="muted">uptime</span> <span id="mUptime">-</span></span>
+  </div>
+  <form id="authForm" class="line">
+    <span><label for="tokenInput" class="muted">token&gt;</label> <input id="tokenInput" type="password" placeholder="admin bearer token" autocomplete="off" size="34"></span>
+    <span>
+      <button id="connectBtn" type="submit">connect</button>
+      <button id="forgetBtn" type="button" disabled>forget</button>
+      <button id="pauseBtn" type="button" disabled>pause</button>
+      <button id="clearBtn" type="button" disabled>clear</button>
+    </span>
   </form>
+  <div id="errorBanner" class="error-banner"></div>
 </header>
-<div id="errorBanner" class="error-banner"></div>
-<div id="metaBar" class="meta-bar">
-  <span>status: <strong id="mStatus">disconnected</strong></span>
-  <span>node: <strong id="mNode">-</strong></span>
-  <span>version: <strong id="mVersion">-</strong></span>
-  <span>platform: <strong id="mPlatform">-</strong></span>
-  <span>cwd: <strong id="mCwd">-</strong></span>
-  <span>uptime: <strong id="mUptime">-</strong></span>
-</div>
 <main>
-  <section class="topology">
-    <div class="section-head">
-      <span>Network &amp; Communication (<span id="clientCount">0</span> connected)</span>
-      <div class="topo-legend">
-        <span class="legend-item"><span class="legend-dot" style="background:var(--ok)"></span>active (&lt;30s)</span>
-        <span class="legend-item"><span class="legend-dot" style="background:var(--accent)"></span>running</span>
-        <span class="legend-item"><span class="legend-dot" style="background:var(--warn)"></span>4xx</span>
-        <span class="legend-item"><span class="legend-dot" style="background:var(--err)"></span>5xx</span>
-        <button id="clearClientFilterBtn" type="button" class="filter-chip"></button>
-      </div>
+  <section class="gap">
+    <div class="line">
+      <span># network (<span id="clientCount">0</span> connected)</span>
+      <span class="muted"><span class="c-ok">&#9679;</span> active &lt;30s <span class="c-run">&#9679;</span> running <span class="c-warn">&#9679;</span> 4xx <span class="c-err">&#9679;</span> 5xx</span>
+      <button id="clearClientFilterBtn" type="button" style="display:none"></button>
     </div>
-    <div id="topoWrap" class="topo-wrap">
-      <div id="topoEmpty" class="empty">Connect with an admin token to see connected computers and live traffic.</div>
-      <svg id="topoSvg" style="display:none" viewBox="0 0 960 260" preserveAspectRatio="xMidYMid meet"></svg>
-    </div>
+    <div id="topoEmpty" class="muted">(connect with an admin token to see connected computers and live traffic)</div>
+    <div id="topoRows" style="display:none"></div>
   </section>
-  <section>
-    <div class="section-head">
-      <span>Tasks (<span id="taskCount">0</span>)</span>
-      <button id="closeTaskBtn" type="button" style="display:none;padding:2px 8px;font-size:12px;">Close output</button>
+  <section class="gap">
+    <div class="line">
+      <span># tasks (<span id="taskCount">0</span>)</span>
+      <button id="moreTasksBtn" type="button" style="display:none"></button>
     </div>
-    <div id="taskList" class="list"><div class="empty">Connect with an admin token to inspect tasks.</div></div>
-    <div id="taskDetail" class="task-detail">
-      <div class="label" id="taskDetailHead"></div>
-      <div class="label">stdout</div>
+    <div id="taskList"><div class="muted">(connect with an admin token to inspect tasks)</div></div>
+    <div id="taskDetail" class="task-detail gap">
+      <div class="line">
+        <span id="taskDetailHead"></span>
+        <button id="closeTaskBtn" type="button">close output</button>
+      </div>
+      <div class="muted">--- stdout ---</div>
       <pre id="taskStdout"></pre>
-      <div class="label">stderr</div>
+      <div class="muted">--- stderr ---</div>
       <pre id="taskStderr"></pre>
     </div>
   </section>
-  <section>
-    <div class="section-head">
-      <span>Activity log (<span id="eventCount">0</span>)</span>
-      <div class="toolbar">
-        <select id="kindFilter">
-          <option value="all">all kinds</option>
-          <option value="tool">tools</option>
-          <option value="task">tasks</option>
-          <option value="agent">agents</option>
-          <option value="auth">auth</option>
-          <option value="info">info</option>
-          <option value="errors">errors (4xx/5xx)</option>
-        </select>
-        <input id="searchInput" type="search" placeholder="filter..." size="18">
-      </div>
+  <section class="gap">
+    <div class="line">
+      <span># activity (<span id="eventCount">0</span>)</span>
+      <span id="kindFilter">
+        <button type="button" data-kind="all" class="on">all</button>
+        <button type="button" data-kind="tool">tools</button>
+        <button type="button" data-kind="task">tasks</button>
+        <button type="button" data-kind="agent">agents</button>
+        <button type="button" data-kind="auth">auth</button>
+        <button type="button" data-kind="info">info</button>
+        <button type="button" data-kind="errors">errors</button>
+      </span>
+      <span><label for="searchInput" class="muted">grep&gt;</label> <input id="searchInput" type="search" placeholder="filter..." size="24"></span>
     </div>
-    <div id="eventList" class="list"><div class="empty">Connect with an admin token to view live requests.</div></div>
+    <div id="eventList"><div class="muted">(connect with an admin token to view live requests)</div></div>
   </section>
 </main>
 <script>
@@ -426,6 +186,9 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
   let selectedTaskId = null;
   let selectedClientKey = null;
   const openEventIds = new Set();
+  const MAX_TASK_ROWS = 8;
+  let showAllTasks = false;
+  let kindValue = "all";
 
   const $ = (id) => document.getElementById(id);
   const dot = $("dot");
@@ -434,7 +197,7 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
   const forgetBtn = $("forgetBtn");
   const pauseBtn = $("pauseBtn");
   const clearBtn = $("clearBtn");
-  const topoSvg = $("topoSvg");
+  const topoRows = $("topoRows");
   const topoEmpty = $("topoEmpty");
   const clearClientFilterBtn = $("clearClientFilterBtn");
 
@@ -460,15 +223,34 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
   const taskList = $("taskList");
   const taskDetail = $("taskDetail");
   const closeTaskBtn = $("closeTaskBtn");
+  const moreTasksBtn = $("moreTasksBtn");
 
   function setError(msg) {
-    if (!msg) {
-      errorBanner.style.display = "none";
-      errorBanner.textContent = "";
-      return;
-    }
-    errorBanner.style.display = "block";
-    errorBanner.textContent = msg;
+    errorBanner.style.display = msg ? "block" : "none";
+    errorBanner.textContent = msg ? "error: " + msg : "";
+  }
+
+  function el(tag, cls, text, title) {
+    const node = document.createElement(tag);
+    if (cls) node.className = cls;
+    if (text !== undefined) node.textContent = text;
+    if (title) node.title = title;
+    return node;
+  }
+
+  // Rows are plain text, so give the clickable ones keyboard access too.
+  function clickable(node, fn) {
+    node.classList.add("click");
+    node.tabIndex = 0;
+    node.setAttribute("role", "button");
+    node.onclick = fn;
+    node.onkeydown = (e) => {
+      if (e.key === "Enter" || e.key === " ") {
+        e.preventDefault();
+        fn();
+      }
+    };
+    return node;
   }
 
   function fmtTime(ts) {
@@ -487,16 +269,16 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
   }
 
   function statusClass(code) {
-    if (code >= 500) return "b-err";
-    if (code >= 400) return "b-warn";
-    return "b-ok";
+    if (code >= 500) return "c-err";
+    if (code >= 400) return "c-warn";
+    return "c-ok";
   }
 
   function taskClass(state, exitCode) {
-    if (state === "running") return "b-run";
-    if (state === "exited" && exitCode === 0) return "b-ok";
-    if (state === "timed_out" || state === "killed") return "b-warn";
-    return "b-err";
+    if (state === "running") return "c-run";
+    if (state === "exited" && exitCode === 0) return "c-ok";
+    if (state === "timed_out" || state === "killed") return "c-warn";
+    return "c-err";
   }
 
   async function api(path, method = "GET") {
@@ -518,51 +300,38 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
     $("taskCount").textContent = String(tasks.length);
     taskList.textContent = "";
     if (tasks.length === 0) {
-      const div = document.createElement("div");
-      div.className = "empty";
-      div.textContent = "No tasks yet.";
-      taskList.appendChild(div);
+      moreTasksBtn.style.display = "none";
+      taskList.appendChild(el("div", "muted", "(no tasks yet)"));
       return;
     }
-    for (const t of tasks) {
-      const item = document.createElement("div");
-      item.className = "task-item" + (t.id === selectedTaskId ? " selected" : "");
-      item.onclick = () => selectTask(t.id);
-
-      const row = document.createElement("div");
-      row.className = "task-row";
-
-      const badge = document.createElement("span");
-      badge.className = "badge " + taskClass(t.state, t.exitCode);
-      badge.textContent = t.state === "exited" ? ("exit " + t.exitCode) : t.state;
-
-      const time = document.createElement("span");
-      time.className = "task-meta";
-      const dur = ((t.endedAt ?? Date.now()) - t.startedAt);
-      time.textContent = fmtTime(t.startedAt) + " · " + dur + "ms";
-
-      row.appendChild(badge);
-      row.appendChild(time);
-
-      const cmd = document.createElement("div");
-      cmd.className = "task-cmd";
-      cmd.title = t.command;
-      cmd.textContent = t.command;
-
-      const meta = document.createElement("div");
-      meta.className = "task-meta";
-      meta.textContent = t.id;
-
-      item.appendChild(row);
-      item.appendChild(cmd);
-      item.appendChild(meta);
+    // Keep the list short so the activity log stays near the top; the selected task is always shown.
+    let shown = tasks;
+    if (!showAllTasks && tasks.length > MAX_TASK_ROWS) {
+      shown = tasks.slice(0, MAX_TASK_ROWS);
+      const selected = tasks.find((t) => t.id === selectedTaskId);
+      if (selected && !shown.includes(selected)) shown = [...shown.slice(0, MAX_TASK_ROWS - 1), selected];
+    }
+    if (tasks.length > MAX_TASK_ROWS) {
+      moreTasksBtn.style.display = "inline";
+      moreTasksBtn.textContent = showAllTasks ? "show fewer" : "show all " + tasks.length;
+    } else {
+      moreTasksBtn.style.display = "none";
+    }
+    for (const t of shown) {
+      const item = clickable(el("div", "row task-item"), () => selectTask(t.id));
+      const dur = (t.endedAt ?? Date.now()) - t.startedAt;
+      item.appendChild(el("span", "c-run", t.id === selectedTaskId ? ">" : " "));
+      item.appendChild(el("span", taskClass(t.state, t.exitCode), t.state === "exited" ? "exit " + t.exitCode : t.state));
+      item.appendChild(el("span", "muted", fmtTime(t.startedAt)));
+      item.appendChild(el("span", "muted right", dur + "ms"));
+      item.appendChild(el("span", "", t.command, t.command));
+      item.appendChild(el("span", "muted", t.id));
       taskList.appendChild(item);
     }
   }
 
   async function selectTask(id) {
     selectedTaskId = id;
-    closeTaskBtn.style.display = "inline-block";
     taskDetail.classList.add("open");
     renderTasks();
     await refreshSelectedTask();
@@ -596,7 +365,7 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
 
   function matchesFilter(ev) {
     if (selectedClientKey && clientKeyFor(ev) !== selectedClientKey) return false;
-    const kind = kindFilter.value;
+    const kind = kindValue;
     if (kind === "errors" && ev.status < 400) return false;
     if (kind !== "all" && kind !== "errors" && ev.kind !== kind) return false;
     const q = searchInput.value.trim().toLowerCase();
@@ -618,80 +387,43 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
     $("eventCount").textContent = String(visible.length);
     eventList.textContent = "";
     if (visible.length === 0) {
-      const div = document.createElement("div");
-      div.className = "empty";
-      div.textContent = events.length === 0 ? "No requests recorded yet." : "No matching events.";
-      eventList.appendChild(div);
+      eventList.appendChild(el("div", "muted", events.length === 0 ? "(no requests recorded yet)" : "(no matching events)"));
       return;
     }
     for (const ev of visible) {
-      const item = document.createElement("div");
-      item.className = "event-item" + (openEventIds.has(ev.id) ? " open" : "");
-
-      const summary = document.createElement("div");
-      summary.className = "event-summary";
-      summary.onclick = () => {
+      const item = el("div", "event-item" + (openEventIds.has(ev.id) ? " open" : ""));
+      const marker = el("span", "muted", openEventIds.has(ev.id) ? "-" : "+");
+      const summary = clickable(el("div", "row event-summary"), () => {
         if (openEventIds.has(ev.id)) {
           openEventIds.delete(ev.id);
           item.classList.remove("open");
+          marker.textContent = "+";
         } else {
           openEventIds.add(ev.id);
           item.classList.add("open");
+          marker.textContent = "-";
         }
-      };
+      });
+      summary.appendChild(marker);
+      summary.appendChild(el("span", "muted", fmtTime(ev.timestamp)));
+      summary.appendChild(el("span", statusClass(ev.status), String(ev.status)));
+      summary.appendChild(el("span", "", ev.method + " " + ev.action + "  (" + ev.path + ")"));
+      summary.appendChild(
+        el("span", "muted", ev.caller ? ev.caller.name + " [" + ev.caller.scope + "]" : "anon @ " + ev.address),
+      );
+      summary.appendChild(el("span", "muted right", ev.durationMs + "ms"));
 
-      const t = document.createElement("span");
-      t.className = "caller";
-      t.textContent = fmtTime(ev.timestamp);
-
-      const st = document.createElement("span");
-      st.className = "badge " + statusClass(ev.status);
-      st.textContent = String(ev.status);
-
-      const act = document.createElement("span");
-      act.className = "action-text";
-      act.textContent = ev.method + " " + ev.action + "  (" + ev.path + ")";
-
-      const who = document.createElement("span");
-      who.className = "caller";
-      who.textContent = ev.caller ? (ev.caller.name + " [" + ev.caller.scope + "]") : ("anon @ " + ev.address);
-
-      const dur = document.createElement("span");
-      dur.className = "dur";
-      dur.textContent = ev.durationMs + "ms";
-
-      summary.appendChild(t);
-      summary.appendChild(st);
-      summary.appendChild(act);
-      summary.appendChild(who);
-      summary.appendChild(dur);
-
-      const body = document.createElement("div");
-      body.className = "event-body";
-
-      const meta = document.createElement("div");
-      meta.className = "label";
-      meta.textContent = "#" + ev.id + " · " + new Date(ev.timestamp).toISOString() + " · client " + ev.address;
-      body.appendChild(meta);
-
+      const body = el("div", "event-body");
+      body.appendChild(
+        el("div", "muted", "#" + ev.id + " · " + new Date(ev.timestamp).toISOString() + " · client " + ev.address),
+      );
       if (ev.request !== undefined) {
-        const rl = document.createElement("div");
-        rl.className = "label";
-        rl.textContent = "request";
-        const rp = document.createElement("pre");
-        rp.textContent = JSON.stringify(ev.request, null, 2);
-        body.appendChild(rl);
-        body.appendChild(rp);
+        body.appendChild(el("div", "muted", "--- request ---"));
+        body.appendChild(el("pre", "", JSON.stringify(ev.request, null, 2)));
       }
-
       if (ev.response !== undefined) {
-        const sl = document.createElement("div");
-        sl.className = "label";
-        sl.textContent = "response";
-        const sp = document.createElement("pre");
-        sp.textContent = JSON.stringify(ev.response, null, 2);
-        body.appendChild(sl);
-        body.appendChild(sp);
+        body.appendChild(el("div", "muted", "--- response ---"));
+        body.appendChild(el("pre", "", JSON.stringify(ev.response, null, 2)));
       }
 
       item.appendChild(summary);
@@ -700,34 +432,21 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
     }
   }
 
-  const SVG_NS = "http://www.w3.org/2000/svg";
-
-  function svgEl(tag, attrs = {}, text) {
-    const el = document.createElementNS(SVG_NS, tag);
-    for (const [k, v] of Object.entries(attrs)) el.setAttribute(k, String(v));
-    if (text !== undefined) el.textContent = text;
-    return el;
-  }
-
-  function truncateLabel(text, max) {
-    return text.length > max ? text.slice(0, max - 1) + "…" : text;
-  }
-
   function updateClientFilterChip() {
     if (!selectedClientKey) {
-      clearClientFilterBtn.classList.remove("visible");
+      clearClientFilterBtn.style.display = "none";
       clearClientFilterBtn.textContent = "";
       return;
     }
     const label = selectedClientKey.startsWith("caller:") ? selectedClientKey.slice(7) : "anon (all unauthenticated)";
     clearClientFilterBtn.textContent = "client: " + label + " ×";
-    clearClientFilterBtn.classList.add("visible");
+    clearClientFilterBtn.style.display = "inline";
   }
 
   function renderTopology(freshEvents = []) {
     if (!nodeInfo) {
       $("clientCount").textContent = "0";
-      topoSvg.style.display = "none";
+      topoRows.style.display = "none";
       topoEmpty.style.display = "block";
       return;
     }
@@ -783,266 +502,82 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
 
     const clientRows = shownClients.length + (hiddenClients > 0 ? 1 : 0);
     const rowCount = Math.max(clientRows, shownTasks.length, 1);
-    const rowH = 28;
-    const padY = 22;
-    const height = Math.max(84, rowCount * rowH + padY * 2);
-    const width = 960;
-    const centerX = 480;
-    const centerY = height / 2;
 
     topoEmpty.style.display = "none";
-    topoSvg.style.display = "block";
-    topoSvg.setAttribute("viewBox", "0 0 " + width + " " + height);
-    // Never draw larger than 1:1, so a wide window does not make the diagram taller.
-    topoSvg.style.maxHeight = height + "px";
-    topoSvg.textContent = "";
+    topoRows.style.display = "block";
+    topoRows.textContent = "";
 
-    const defs = svgEl("defs");
-    const markerColors = [
-      ["arrow-ok", "#5fff87"],
-      ["arrow-run", "#5fd7ff"],
-      ["arrow-warn", "#ffd75f"],
-      ["arrow-err", "#ff5f5f"],
-      ["arrow-muted", "#4e4e4e"],
-    ];
-    for (const [id, color] of markerColors) {
-      const m = svgEl("marker", {
-        id,
-        viewBox: "0 0 10 10",
-        refX: 8,
-        refY: 5,
-        markerWidth: 6,
-        markerHeight: 6,
-        orient: "auto-start-reverse",
-      });
-      m.appendChild(svgEl("path", { d: "M 0 1 L 10 5 L 0 9 z", fill: color }));
-      defs.appendChild(m);
-    }
-    topoSvg.appendChild(defs);
+    // One text row per client and task: client --> this node --> task.
+    for (let i = 0; i < rowCount; i++) {
+      const row = el("div", "row topo-row");
 
-    const edgesLayer = svgEl("g");
-    const nodesLayer = svgEl("g");
-    const fxLayer = svgEl("g");
-    topoSvg.appendChild(edgesLayer);
-    topoSvg.appendChild(nodesLayer);
-    topoSvg.appendChild(fxLayer);
-
-    // Column headers
-    nodesLayer.appendChild(svgEl("text", { x: 24, y: 13, class: "node-sub" }, "CLIENTS / CALLERS"));
-    nodesLayer.appendChild(svgEl("text", { x: centerX, y: 13, "text-anchor": "middle", class: "node-sub" }, "THIS NODE"));
-    nodesLayer.appendChild(svgEl("text", { x: width - 24, y: 13, "text-anchor": "end", class: "node-sub" }, "AGENTS & TASKS"));
-
-    // Left column: connected clients
-    const clientW = 250;
-    const clientH = 22;
-    const clientX = 24;
-    if (clients.length === 0) {
-      nodesLayer.appendChild(
-        svgEl("text", { x: clientX + clientW / 2, y: centerY + 4, "text-anchor": "middle", class: "node-sub" }, "Waiting for client traffic…"),
-      );
-    } else {
-      const span = clientRows * rowH;
-      const startY = (height - span) / 2 + (rowH - clientH) / 2;
-      shownClients.forEach((c, idx) => {
-        const y = startY + idx * rowH;
-        const cy = y + clientH / 2;
+      const c = shownClients[i];
+      if (c) {
         const isActive = now - c.lastAt < 30_000;
-        const isErr = c.lastStatus >= 500;
-        const isWarn = c.lastStatus >= 400 && c.lastStatus < 500;
-        const stroke = isErr ? "#ff5f5f" : isWarn ? "#ffd75f" : isActive ? "#5fff87" : "#4e4e4e";
-        const marker = isErr ? "url(#arrow-err)" : isWarn ? "url(#arrow-warn)" : isActive ? "url(#arrow-ok)" : "url(#arrow-muted)";
-        const x1 = clientX + clientW;
-        const x2 = centerX - 76;
-        const midX = (x1 + x2) / 2;
-        const pathD = "M " + x1 + " " + cy + " C " + midX + " " + cy + ", " + midX + " " + centerY + ", " + x2 + " " + centerY;
-        const strokeWidth = Math.min(3.2, 1.4 + Math.log10(c.count + 1));
-
-        const edge = svgEl("path", {
-          d: pathD,
-          fill: "none",
-          stroke,
-          "stroke-width": strokeWidth.toFixed(1),
-          "marker-end": marker,
-          opacity: isActive ? "0.95" : "0.55",
-          class: isActive ? "edge-active" : "",
-        });
-        edgesLayer.appendChild(edge);
-
-        // Animated packet dot if fresh traffic just arrived for this client
-        if (freshKeys.has(c.key)) {
-          const pulse = svgEl("circle", { r: 4.5, fill: stroke });
-          const anim = svgEl("animateMotion", { dur: "0.9s", repeatCount: "2", path: pathD });
-          pulse.appendChild(anim);
-          fxLayer.appendChild(pulse);
-          // Without this the dot snaps back to the SVG origin once the animation ends.
-          setTimeout(() => pulse.remove(), 1800);
-        }
-
-        // Client box
-        const g = svgEl("g", {
-          class: "topo-node" + (selectedClientKey === c.key ? " selected" : ""),
-        });
-        g.onclick = () => {
+        const color = c.lastStatus >= 500 ? "c-err" : c.lastStatus >= 400 ? "c-warn" : isActive ? "c-ok" : "c-muted";
+        const ipCount = c.addresses.size;
+        const cell = clickable(el("span", "cell"), () => {
           selectedClientKey = selectedClientKey === c.key ? null : c.key;
           updateClientFilterChip();
           renderTopology();
           renderEvents();
-        };
-        const ips = [...c.addresses].join(", ");
-        const ipCount = c.addresses.size;
-        g.appendChild(
-          svgEl(
-            "title",
-            {},
-            c.name + " [" + c.scope + "]\\n" + ips + "\\nlast: " + c.lastAction + " (" + c.lastStatus + ")\\n" +
-              c.count + " requests, " + c.errors + " errors",
-          ),
-        );
-        g.appendChild(
-          svgEl("rect", {
-            x: clientX,
-            y,
-            width: clientW,
-            height: clientH,
-            rx: 0,
-            fill: "#0a0a0a",
-            stroke: selectedClientKey === c.key ? "#5fd7ff" : stroke,
-            "stroke-width": selectedClientKey === c.key ? 2.2 : 1.4,
-            class: "node-box",
-          }),
-        );
-        g.appendChild(svgEl("circle", { cx: clientX + 10, cy: y + clientH / 2, r: 3.5, fill: stroke }));
-        const title =
-          c.key === "anon" ? "anon · " + ipCount + " IP" + (ipCount === 1 ? "" : "s") : c.name + " [" + c.scope + "]";
-        g.appendChild(svgEl("text", { x: clientX + 19, y: y + 15, class: "node-title" }, truncateLabel(title, 17)));
-        g.appendChild(
-          svgEl(
-            "text",
-            { x: clientX + clientW - 8, y: y + 15, "text-anchor": "end", class: "node-sub" },
-            c.count + " req · " + fmtAgo(c.lastAt),
-          ),
-        );
-        nodesLayer.appendChild(g);
-      });
-      if (hiddenClients > 0) {
-        const y = startY + shownClients.length * rowH;
-        nodesLayer.appendChild(
-          svgEl(
-            "text",
-            { x: clientX + 19, y: y + 16, class: "node-sub" },
-            "+" + hiddenClients + " more caller" + (hiddenClients === 1 ? "" : "s") + " (see activity log)",
-          ),
-        );
-      }
-    }
-
-    // Center hub: this node
-    const hubW = 140;
-    const hubH = 40;
-    const hubX = centerX - hubW / 2;
-    const hubY = centerY - hubH / 2;
-    const hubStroke = runningTasks.length > 0 ? "#5fd7ff" : "#5fff87";
-    const hubG = svgEl("g");
-    hubG.appendChild(
-      svgEl("rect", {
-        x: hubX,
-        y: hubY,
-        width: hubW,
-        height: hubH,
-        rx: 0,
-        fill: "#141414",
-        stroke: hubStroke,
-        "stroke-width": 2,
-      }),
-    );
-    hubG.appendChild(svgEl("circle", { cx: hubX + 12, cy: hubY + 13, r: 4, fill: hubStroke }));
-    hubG.appendChild(
-      svgEl("text", { x: hubX + 22, y: hubY + 17, class: "node-title" }, truncateLabel(nodeInfo.name, 14)),
-    );
-    hubG.appendChild(
-      svgEl("title", {}, nodeInfo.name + "\\n" + nodeInfo.platform + "/" + nodeInfo.arch + " · v" + nodeInfo.version),
-    );
-    hubG.appendChild(
-      svgEl(
-        "text",
-        { x: hubX + 12, y: hubY + 32, class: "node-sub" },
-        events.length + " req · " + runningTasks.length + " running",
-      ),
-    );
-    nodesLayer.appendChild(hubG);
-
-    // Right column: agents & tasks
-    const taskW = 250;
-    const taskH = 22;
-    const taskX = width - 24 - taskW;
-    if (shownTasks.length === 0) {
-      nodesLayer.appendChild(
-        svgEl("text", { x: taskX + taskW / 2, y: centerY + 4, "text-anchor": "middle", class: "node-sub" }, "No tasks running"),
-      );
-    } else {
-      const span = shownTasks.length * rowH;
-      const startY = (height - span) / 2 + (rowH - taskH) / 2;
-      shownTasks.forEach((t, idx) => {
-        const y = startY + idx * rowH;
-        const ty = y + taskH / 2;
-        const isRunning = t.state === "running";
-        const isOk = t.state === "exited" && t.exitCode === 0;
-        const stroke = isRunning ? "#5fd7ff" : isOk ? "#5fff87" : "#ffd75f";
-        const marker = isRunning ? "url(#arrow-run)" : isOk ? "url(#arrow-ok)" : "url(#arrow-warn)";
-        const x1 = centerX + hubW / 2 + 2;
-        const x2 = taskX - 4;
-        const midX = (x1 + x2) / 2;
-        const pathD = "M " + x1 + " " + centerY + " C " + midX + " " + centerY + ", " + midX + " " + ty + ", " + x2 + " " + ty;
-
-        edgesLayer.appendChild(
-          svgEl("path", {
-            d: pathD,
-            fill: "none",
-            stroke,
-            "stroke-width": isRunning ? "2.2" : "1.4",
-            "marker-end": marker,
-            opacity: isRunning ? "0.95" : "0.5",
-            class: isRunning ? "edge-active" : "",
-          }),
-        );
-
-        const isAgent = t.command.startsWith("agent:");
-        const g = svgEl("g", {
-          class: "topo-node" + (selectedTaskId === t.id ? " selected" : ""),
         });
-        g.onclick = () => selectTask(t.id);
-        g.appendChild(
-          svgEl("rect", {
-            x: taskX,
-            y,
-            width: taskW,
-            height: taskH,
-            rx: 0,
-            fill: "#0a0a0a",
-            stroke,
-            "stroke-width": isRunning ? 1.8 : 1.2,
-            class: "node-box",
-          }),
-        );
-        g.appendChild(svgEl("title", {}, isAgent ? t.command : "bash: " + t.command));
-        g.appendChild(svgEl("circle", { cx: taskX + 10, cy: y + taskH / 2, r: 3.5, fill: stroke }));
-        g.appendChild(
-          svgEl(
-            "text",
-            { x: taskX + 19, y: y + 15, class: "node-title" },
-            truncateLabel(isAgent ? t.command : "bash: " + t.command, 17),
+        cell.title =
+          c.name + " [" + c.scope + "]\\n" + [...c.addresses].join(", ") + "\\nlast: " + c.lastAction +
+          " (" + c.lastStatus + ")\\n" + c.count + " requests, " + c.errors + " errors";
+        cell.appendChild(el("span", "c-run", selectedClientKey === c.key ? ">" : " "));
+        cell.appendChild(el("span", color, "●"));
+        cell.appendChild(
+          el(
+            "span",
+            "grow",
+            c.key === "anon" ? "anon · " + ipCount + " IP" + (ipCount === 1 ? "" : "s") : c.name + " [" + c.scope + "]",
           ),
         );
-        const stateText = t.state === "exited" ? "exit " + t.exitCode : t.state;
-        g.appendChild(
-          svgEl(
-            "text",
-            { x: taskX + taskW - 8, y: y + 15, "text-anchor": "end", class: "node-sub" },
-            stateText + " · " + fmtAgo(t.startedAt),
-          ),
+        cell.appendChild(el("span", "muted", c.count + " req · " + fmtAgo(c.lastAt)));
+        row.appendChild(cell);
+        row.appendChild(el("span", color + (freshKeys.has(c.key) ? " fresh" : ""), "-->"));
+      } else {
+        let note = "";
+        if (clients.length === 0 && i === 0) note = "  (waiting for client traffic)";
+        else if (hiddenClients > 0 && i === shownClients.length) {
+          note = "  +" + hiddenClients + " more caller" + (hiddenClients === 1 ? "" : "s") + " (see activity)";
+        }
+        row.appendChild(el("span", "muted", note));
+        row.appendChild(el("span", "", ""));
+      }
+
+      if (i === 0) {
+        const hub = el("span", "cell");
+        hub.title = nodeInfo.name + "\\n" + nodeInfo.platform + "/" + nodeInfo.arch + " · v" + nodeInfo.version;
+        hub.appendChild(el("span", runningTasks.length > 0 ? "c-run" : "c-ok", "●"));
+        hub.appendChild(el("span", "grow", nodeInfo.name));
+        hub.appendChild(el("span", "muted", events.length + " req · " + runningTasks.length + " running"));
+        row.appendChild(hub);
+      } else {
+        row.appendChild(el("span", "", ""));
+      }
+
+      const t = shownTasks[i];
+      if (t) {
+        const isRunning = t.state === "running";
+        const color = isRunning ? "c-run" : t.state === "exited" && t.exitCode === 0 ? "c-ok" : "c-warn";
+        const label = t.command.startsWith("agent:") ? t.command : "bash: " + t.command;
+        row.appendChild(el("span", color, "-->"));
+        const cell = clickable(el("span", "cell", undefined, label), () => selectTask(t.id));
+        cell.appendChild(el("span", "c-run", selectedTaskId === t.id ? ">" : " "));
+        cell.appendChild(el("span", color, "●"));
+        cell.appendChild(el("span", "grow", label));
+        cell.appendChild(
+          el("span", "muted", (t.state === "exited" ? "exit " + t.exitCode : t.state) + " · " + fmtAgo(t.startedAt)),
         );
-        nodesLayer.appendChild(g);
-      });
+        row.appendChild(cell);
+      } else {
+        row.appendChild(el("span", "", ""));
+        row.appendChild(el("span", "muted", shownTasks.length === 0 && i === 0 ? "  (no tasks running)" : ""));
+      }
+
+      topoRows.appendChild(row);
     }
   }
 
@@ -1106,7 +641,7 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
     openEventIds.clear();
     forgetBtn.disabled = false;
     pauseBtn.disabled = false;
-    pauseBtn.textContent = "Pause";
+    pauseBtn.textContent = "pause";
     clearBtn.disabled = false;
     startPolling();
   }
@@ -1136,9 +671,8 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
     setError("");
     forgetBtn.disabled = true;
     pauseBtn.disabled = true;
-    pauseBtn.textContent = "Pause";
+    pauseBtn.textContent = "pause";
     clearBtn.disabled = true;
-    closeTaskBtn.style.display = "none";
     taskDetail.classList.remove("open");
     updateClientFilterChip();
     renderTopology();
@@ -1155,7 +689,7 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
 
   pauseBtn.addEventListener("click", () => {
     paused = !paused;
-    pauseBtn.textContent = paused ? "Resume" : "Pause";
+    pauseBtn.textContent = paused ? "resume" : "pause";
     $("mStatus").textContent = paused ? "paused" : "live";
     if (!paused) poll();
   });
@@ -1177,12 +711,22 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
 
   closeTaskBtn.addEventListener("click", () => {
     selectedTaskId = null;
-    closeTaskBtn.style.display = "none";
     taskDetail.classList.remove("open");
     renderTasks();
   });
 
-  kindFilter.addEventListener("change", renderEvents);
+  for (const btn of kindFilter.querySelectorAll("button")) {
+    btn.addEventListener("click", () => {
+      kindValue = btn.dataset.kind;
+      for (const other of kindFilter.querySelectorAll("button")) other.classList.toggle("on", other === btn);
+      renderEvents();
+    });
+  }
+
+  moreTasksBtn.addEventListener("click", () => {
+    showAllTasks = !showAllTasks;
+    renderTasks();
+  });
   searchInput.addEventListener("input", renderEvents);
 
   const saved = loadSavedToken();
