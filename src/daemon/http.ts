@@ -5,9 +5,11 @@ import { FILE_TOOLS, type JsonSchema, type PathGuard, type ToolScope } from "../
 import { AgentConfigError, type AgentDefinition, buildArgv, loadAgents, MAX_PROMPT_CHARS } from "./agents.ts";
 import { DEBUG_PAGE_HTML } from "./debug-page.ts";
 import { type EventCaller, type EventKind, EventLog } from "./events.ts";
+import { HOME_PAGE_HTML } from "./home-page.ts";
 import { JTUI_PAGE_HTML } from "./jtui-page.ts";
 import { createMcpHandler } from "./mcp.ts";
 import { MAX_MESSAGE_CHARS, type Message, MessageLog } from "./messages.ts";
+import type { PagePassword } from "./page-password.ts";
 import type { Peer, PeerStore } from "./peers.ts";
 import { RevisionBusyError, type RevisionManager } from "./revisions.ts";
 import { TaskLimitError, type TaskManager, type TaskSnapshot } from "./tasks.ts";
@@ -76,6 +78,8 @@ export interface DaemonOptions {
 	peers?: PeerStore;
 	/** Messages shared with peers. One is created when absent. */
 	messages?: MessageLog;
+	/** When its file exists, /debug and /jtui ask for this user name and password (HTTP Basic) before serving the page. */
+	pagePassword?: PagePassword;
 }
 
 export interface ListenOptions extends DaemonOptions {
@@ -117,11 +121,13 @@ export const BASH_TOOL: ToolDescriptor = {
 class HttpError extends Error {
 	readonly status: number;
 	readonly code: string;
+	readonly challenge: string;
 
-	constructor(status: number, code: string, message: string) {
+	constructor(status: number, code: string, message: string, challenge = "Bearer") {
 		super(message);
 		this.status = status;
 		this.code = code;
+		this.challenge = challenge;
 	}
 }
 
@@ -247,6 +253,12 @@ export function createRequestHandler(
 		const record = token ? options.tokens.verify(token) : undefined;
 		if (record) return record;
 
+		countFailure(request);
+		throw new HttpError(401, "unauthorized", "Missing or invalid token.");
+	}
+
+	/** Counts a failed attempt from this address; throws 429 once it has made too many. */
+	function countFailure(request: IncomingMessage): void {
 		const address = clientAddress(request, clientAddressHeader);
 		const now = Date.now();
 		if (failures.size > 1000) {
@@ -259,7 +271,25 @@ export function createRequestHandler(
 		if (entry.count > maxAuthFailures) {
 			throw new HttpError(429, "throttled", "Too many failed authentication attempts. Try again in a minute.");
 		}
-		throw new HttpError(401, "unauthorized", "Missing or invalid token.");
+	}
+
+	/** Asks for the page user name and password with HTTP Basic auth, when a password file exists. */
+	function requirePagePassword(request: IncomingMessage): void {
+		const password = options.pagePassword;
+		if (!password?.isSet()) return;
+		const header = request.headers.authorization ?? "";
+		if (header.startsWith("Basic ")) {
+			const decoded = Buffer.from(header.slice(6).trim(), "base64").toString("utf8");
+			const colon = decoded.indexOf(":");
+			if (colon !== -1 && password.verify(decoded.slice(0, colon), decoded.slice(colon + 1))) return;
+			countFailure(request);
+		}
+		throw new HttpError(
+			401,
+			"unauthorized",
+			"This page needs the page password.",
+			'Basic realm="agentd", charset="UTF-8"',
+		);
 	}
 
 	function requireScope(caller: TokenRecord, needed: Scope): void {
@@ -442,9 +472,21 @@ export function createRequestHandler(
 			response.end("ok");
 			return;
 		}
+		if (method === "GET" && url.pathname === "/") {
+			audit.recordable = false;
+			response.writeHead(200, {
+				"content-type": "text/html; charset=utf-8",
+				"content-length": Buffer.byteLength(HOME_PAGE_HTML),
+				"cache-control": "no-store",
+				...DEBUG_PAGE_HEADERS,
+			});
+			response.end(HOME_PAGE_HTML);
+			return;
+		}
 		if (method === "GET" && (url.pathname === "/debug" || url.pathname === "/debug/")) {
 			audit.recordable = false;
 			if (!eventLog) throw new HttpError(404, "not_found", "No such route.");
+			requirePagePassword(request);
 			response.writeHead(200, {
 				"content-type": "text/html; charset=utf-8",
 				"content-length": Buffer.byteLength(DEBUG_PAGE_HTML),
@@ -456,6 +498,7 @@ export function createRequestHandler(
 		}
 		if (method === "GET" && (url.pathname === "/jtui" || url.pathname === "/jtui/")) {
 			audit.recordable = false;
+			requirePagePassword(request);
 			response.writeHead(200, {
 				"content-type": "text/html; charset=utf-8",
 				"content-length": Buffer.byteLength(JTUI_PAGE_HTML),
@@ -786,7 +829,7 @@ export function createRequestHandler(
 				return;
 			}
 			if (error instanceof HttpError) {
-				const headers: Record<string, string> = error.status === 401 ? { "www-authenticate": "Bearer" } : {};
+				const headers: Record<string, string> = error.status === 401 ? { "www-authenticate": error.challenge } : {};
 				// The request body may be unread, so do not reuse the connection.
 				if (error.status === 413) headers.connection = "close";
 				replyJson(response, audit, error.status, { error: { code: error.code, message: error.message } }, headers);

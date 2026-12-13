@@ -136,7 +136,7 @@ All `/v1/*` routes require `Authorization: Bearer <token>`.
 
 ### Web Debug View
 
-Visit `/debug` and enter an `admin`-scoped bearer token (`bin/agentd token create --name debug --scope admin`) to view live requests, full arguments/results, and active task output. Logs are kept in a bounded in-memory buffer only (nothing is written to disk) and can be disabled with `--no-debug`.
+Visit `/debug` and enter an `admin`-scoped bearer token (`bin/agentd token create --name debug --scope admin`) to view live requests, full arguments/results, and active task output. To make the browser ask for a user name and password before it even shows `/debug` or `/jtui`, put one line `USER:PASSWORD` in `~/.agentd/page-password` (mode 600; an empty password locks the pages), or run `bin/agentd page-password set [--user NAME]` on the node to store a hash instead (the user name defaults to the account agentd runs as; `page-password clear` removes the file and opens the pages). Changes take effect without a restart. Logs are kept in a bounded in-memory buffer only (nothing is written to disk) and can be disabled with `--no-debug`.
 
 ## Development
 

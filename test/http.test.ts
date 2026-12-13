@@ -11,7 +11,9 @@ import {
 import { tmpdir } from "node:os";
 import { join } from "node:path";
 import { afterEach, beforeEach, describe, expect, it } from "vitest";
+import { EventLog } from "../src/daemon/events.ts";
 import { type RunningDaemon, startDaemon } from "../src/daemon/http.ts";
+import { DEFAULT_PAGE_USER, PagePassword } from "../src/daemon/page-password.ts";
 import { createPathGuard } from "../src/daemon/protect.ts";
 import { TaskManager } from "../src/daemon/tasks.ts";
 import { type Scope, TokenStore } from "../src/daemon/tokens.ts";
@@ -531,6 +533,77 @@ describe("jtui page", () => {
 			expect(response.headers.get("content-security-policy")).toContain("connect-src 'self'");
 			const body = await response.text();
 			expect(body).toContain("agentd /jtui");
+		}
+	});
+});
+
+describe("home page", () => {
+	it("serves the animated ASCII scene at / with security headers", async () => {
+		const response = await fetch(`${daemon.url}/`);
+		expect(response.status).toBe(200);
+		expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
+		expect(response.headers.get("x-frame-options")).toBe("DENY");
+		expect(await response.text()).toContain("Animated ASCII scene");
+	});
+});
+
+describe("page password", () => {
+	async function guarded(): Promise<RunningDaemon> {
+		const password = new PagePassword(join(root, "state", "page-password"));
+		password.set("correct horse");
+		return await startDaemon({
+			name: "guarded",
+			version: "0.0.0",
+			tokens: store,
+			tasks,
+			defaultCwd: workspace,
+			eventLog: new EventLog(),
+			pagePassword: password,
+			maxAuthFailures: 2,
+			host: "127.0.0.1",
+			port: 0,
+		});
+	}
+	const basic = (password: string, user = DEFAULT_PAGE_USER) =>
+		`Basic ${Buffer.from(`${user}:${password}`).toString("base64")}`;
+
+	it("asks for the password before serving /debug and /jtui", async () => {
+		const node = await guarded();
+		try {
+			for (const path of ["/debug", "/jtui/"]) {
+				const bare = await fetch(`${node.url}${path}`);
+				expect(bare.status).toBe(401);
+				expect(bare.headers.get("www-authenticate")).toContain("Basic");
+				expect(await bare.text()).not.toContain("<html");
+				const stranger = await fetch(`${node.url}${path}`, {
+					headers: { authorization: basic("correct horse", `not-${DEFAULT_PAGE_USER}`) },
+				});
+				expect(stranger.status).toBe(401);
+				await stranger.text();
+				const right = await fetch(`${node.url}${path}`, { headers: { authorization: basic("correct horse") } });
+				expect(right.status).toBe(200);
+				expect(await right.text()).toContain("<html");
+			}
+			const home = await fetch(`${node.url}/`);
+			expect(home.status).toBe(200);
+			await home.text();
+		} finally {
+			await node.close();
+		}
+	});
+
+	it("refuses a wrong password and throttles repeated failures", async () => {
+		const node = await guarded();
+		try {
+			const statuses: number[] = [];
+			for (let attempt = 0; attempt < 3; attempt++) {
+				const reply = await fetch(`${node.url}/debug`, { headers: { authorization: basic("wrong horse") } });
+				statuses.push(reply.status);
+				await reply.text();
+			}
+			expect(statuses).toEqual([401, 401, 429]);
+		} finally {
+			await node.close();
 		}
 	});
 });

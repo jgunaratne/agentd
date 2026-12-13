@@ -7,6 +7,7 @@ import { ClientTokenStore, normalizeServerKey, parseTokenFileContent } from "./c
 import { loadEnvFile } from "./daemon/env-file.ts";
 import { EventLog } from "./daemon/events.ts";
 import { isLoopbackHost, startDaemon } from "./daemon/http.ts";
+import { DEFAULT_PAGE_USER, MIN_PASSWORD_CHARS, PagePassword } from "./daemon/page-password.ts";
 import { isPeerName, PeerStore } from "./daemon/peers.ts";
 import { createPathGuard } from "./daemon/protect.ts";
 import { RESTART_EXIT_CODE, RevisionManager } from "./daemon/revisions.ts";
@@ -43,6 +44,10 @@ Usage:
   agentd token list
   agentd token revoke ID
 
+  agentd page-password set [--user NAME]
+  agentd page-password status
+  agentd page-password clear
+
   agentd peer add NAME --url URL --token-file FILE
   agentd peer list
   agentd peer remove NAME
@@ -71,6 +76,14 @@ arrives and exit with the remote exit code.
 revise asks the other node to change its own code: an agent there edits a
 copy, the node checks, tests and builds it, then restarts into the new build
 and puts the old one back if that fails. It needs an admin token.
+
+The page password guards the /debug and /jtui pages: the browser asks for a
+user name and password before showing them. They live in STATE_DIR/page-password
+as one line, USER:PASSWORD, which you may edit by hand (an empty password locks
+the pages). set [--user NAME] reads the password from the terminal without
+echoing it, or from standard input when that is not a terminal, and stores only
+a hash; the user name defaults to the account agentd runs as. A change takes
+effect at once, without a restart.
 
 A peer is another node that this one may call, with a token the peer issued.
 Add --node NAME to a remote command to have it carried out on a peer of the
@@ -191,6 +204,74 @@ function tokenCommand(parsed: Parsed, output: Output): number {
 	throw new UsageError("token needs one of: create, list, revoke.");
 }
 
+/** Reads a line from the terminal without echoing it, or all of standard input when it is not a terminal. */
+async function readSecret(prompt: string, output: Output): Promise<string> {
+	const input = process.stdin;
+	if (!input.isTTY) {
+		const chunks: Buffer[] = [];
+		for await (const chunk of input) chunks.push(chunk as Buffer);
+		return Buffer.concat(chunks)
+			.toString("utf8")
+			.replace(/\r?\n$/, "");
+	}
+	output.err(prompt);
+	input.setRawMode(true);
+	input.resume();
+	return await new Promise<string>((resolveSecret, rejectSecret) => {
+		let secret = "";
+		const finish = (error?: Error) => {
+			input.off("data", onData);
+			input.setRawMode(false);
+			input.pause();
+			output.err("\n");
+			if (error) rejectSecret(error);
+			else resolveSecret(secret);
+		};
+		const onData = (data: Buffer) => {
+			for (const character of data.toString("utf8")) {
+				if (character === "\r" || character === "\n") return finish();
+				if (character === "\u0003" || character === "\u0004") return finish(new UsageError("Cancelled."));
+				if (character === "\u007f" || character === "\b") secret = secret.slice(0, -1);
+				else secret += character;
+			}
+		};
+		input.on("data", onData);
+	});
+}
+
+async function pagePasswordCommand(parsed: Parsed, output: Output): Promise<number> {
+	const action = parsed.positional[1];
+	const password = new PagePassword(join(stateDirectory(parsed.flags), "page-password"));
+	if (action === "status") {
+		output.out(
+			password.isSet()
+				? `The page password is set for user ${password.user() ?? "?"}.\n`
+				: "No page password is set; /debug and /jtui are open.\n",
+		);
+		return 0;
+	}
+	if (action === "clear") {
+		password.clear();
+		output.out("Page password cleared; /debug and /jtui are open.\n");
+		return 0;
+	}
+	if (action === "set") {
+		const first = await readSecret(`New page password (at least ${MIN_PASSWORD_CHARS} characters): `, output);
+		if (process.stdin.isTTY) {
+			const second = await readSecret("Again: ", output);
+			if (first !== second) throw new UsageError("The passwords do not match. Nothing changed.");
+		}
+		try {
+			password.set(first, parsed.flags.get("user") ?? DEFAULT_PAGE_USER);
+		} catch (error) {
+			throw new UsageError(error instanceof Error ? error.message : String(error));
+		}
+		output.out(`Page password set for user ${password.user()}. /debug and /jtui now ask for it.\n`);
+		return 0;
+	}
+	throw new UsageError("page-password needs one of: set, status, clear.");
+}
+
 async function serve(parsed: Parsed, output: Output): Promise<number> {
 	const listen = parsed.flags.get("listen") ?? DEFAULT_LISTEN;
 	const separator = listen.lastIndexOf(":");
@@ -250,6 +331,7 @@ async function serve(parsed: Parsed, output: Output): Promise<number> {
 		eventLog,
 		revisions,
 		peers: new PeerStore(join(state, "peers.json")),
+		pagePassword: new PagePassword(join(state, "page-password")),
 		host,
 		port,
 	});
@@ -550,6 +632,7 @@ export async function main(argv: string[], output: Output = STANDARD_OUTPUT): Pr
 		const command = parsed.positional[0];
 		if (command === "serve") return await serve(parsed, output);
 		if (command === "token") return tokenCommand(parsed, output);
+		if (command === "page-password") return await pagePasswordCommand(parsed, output);
 		if (command === "peer") return await peerCommand(parsed, output);
 		if (command === "remote") return await remote(parsed, output);
 		if (command === "help") {
