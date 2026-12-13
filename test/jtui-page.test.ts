@@ -19,4 +19,10 @@ describe("jtui page", () => {
 		expect(JTUI_PAGE_HTML).toContain("block-caret");
 		expect(JTUI_PAGE_HTML).toContain("caret-color: transparent");
 	});
+
+	it("persists the active task id and reattaches after a page refresh", () => {
+		expect(JTUI_PAGE_HTML).toContain("agentd_jtui_active_task");
+		expect(JTUI_PAGE_HTML).toContain("reattachTask");
+		expect(JTUI_PAGE_HTML).toContain("stdout_offset=0&stderr_offset=0");
+	});
 });

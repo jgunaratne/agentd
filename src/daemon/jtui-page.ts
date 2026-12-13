@@ -281,6 +281,7 @@ export const JTUI_PAGE_HTML = `<!doctype html>
   const AGENT_NAME = "jtui";
   const TOKEN_STORAGE_KEY = "agentd_jtui_token";
   const CWD_STORAGE_KEY = "agentd_jtui_cwd";
+  const TASK_STORAGE_KEY = "agentd_jtui_active_task";
   const POLL_WAIT_MS = 10000;
 
   let token = "";
@@ -320,6 +321,18 @@ export const JTUI_PAGE_HTML = `<!doctype html>
       if (val) localStorage.setItem(key, val);
       else localStorage.removeItem(key);
     } catch {}
+  }
+  function loadActiveTask() {
+    const raw = storageGet(TASK_STORAGE_KEY);
+    if (!raw) return null;
+    try {
+      const parsed = JSON.parse(raw);
+      if (parsed && typeof parsed.id === "string" && parsed.id) return parsed;
+    } catch {}
+    return null;
+  }
+  function saveActiveTask(task) {
+    storageSet(TASK_STORAGE_KEY, task ? JSON.stringify(task) : "");
   }
 
   function setError(msg) {
@@ -479,7 +492,12 @@ export const JTUI_PAGE_HTML = `<!doctype html>
         "connected to " + (info.name || "node") + " (" + (info.platform || "") + "/" + (info.arch || "") + ") — cwd: " + cwdInput.value + "\\n" +
         "type a prompt for jtui, or /help for terminal commands."
       );
-      promptInput.focus();
+      const active = loadActiveTask();
+      if (active) {
+        reattachTask(active);
+      } else {
+        promptInput.focus();
+      }
     } catch (err) {
       connected = false;
       setStatus("error", err && err.status === 401 ? "unauthorized" : err && err.status === 403 ? "forbidden" : "error");
@@ -501,11 +519,7 @@ export const JTUI_PAGE_HTML = `<!doctype html>
     }
   }
 
-  async function runPrompt(prompt) {
-    const cwd = cwdInput.value.trim() || defaultCwd;
-    storageSet(CWD_STORAGE_KEY, cwd);
-    setError("");
-
+  function createRunEntry(prompt, initialStatus) {
     const entry = document.createElement("div");
     entry.className = "entry";
 
@@ -529,14 +543,70 @@ export const JTUI_PAGE_HTML = `<!doctype html>
     outStderr.style.display = "none";
     const outStatus = document.createElement("div");
     outStatus.className = "out-status is-run";
-    outStatus.textContent = "· running jtui...";
+    outStatus.textContent = initialStatus;
 
     entry.appendChild(outStderr);
     entry.appendChild(outStdout);
     entry.appendChild(outStatus);
     terminal.appendChild(entry);
     scrollToBottom();
+    return { outStdout, outStderr, outStatus };
+  }
 
+  async function followTask(taskId, parts, startedAt, initialSnap) {
+    let snap = initialSnap;
+    let stdoutOffset = 0;
+    let stderrOffset = 0;
+
+    const appendChunk = (s) => {
+      const stick = isNearBottom();
+      if (s.stderr) {
+        parts.outStderr.style.display = "block";
+        parts.outStderr.textContent += s.stderr;
+      }
+      if (s.stdout) {
+        parts.outStdout.style.display = "block";
+        parts.outStdout.textContent += s.stdout;
+      }
+      stdoutOffset = s.nextStdoutOffset;
+      stderrOffset = s.nextStderrOffset;
+      if (stick) scrollToBottom();
+    };
+
+    appendChunk(snap);
+    if (snap.state === "running") {
+      parts.outStatus.textContent = "· running jtui...";
+    }
+
+    while (snap.state === "running") {
+      const qs = "?wait_ms=" + POLL_WAIT_MS + "&stdout_offset=" + stdoutOffset + "&stderr_offset=" + stderrOffset;
+      snap = await api("/v1/tasks/" + encodeURIComponent(taskId) + qs, "GET", undefined, abortPoll.signal);
+      appendChunk(snap);
+    }
+
+    saveActiveTask(null);
+    const elapsed = formatDuration(Math.max(0, Date.now() - startedAt));
+    if (snap.state === "exited" && snap.exitCode === 0) {
+      parts.outStatus.className = "out-status";
+      parts.outStatus.textContent = "· done (exit 0, " + elapsed + ")";
+    } else {
+      parts.outStatus.className = "out-status is-err";
+      if (parts.outStderr.textContent.trim().length > 0) parts.outStderr.classList.add("is-err");
+      const detail = snap.state === "exited" ? "exit " + snap.exitCode : snap.state;
+      parts.outStatus.textContent = "✗ " + detail + " (" + elapsed + ")";
+    }
+    if (snap.truncated) {
+      parts.outStatus.textContent += " [output truncated]";
+    }
+    setStatus("ready", "ready");
+  }
+
+  async function runPrompt(prompt) {
+    const cwd = cwdInput.value.trim() || defaultCwd;
+    storageSet(CWD_STORAGE_KEY, cwd);
+    setError("");
+
+    const parts = createRunEntry(prompt, "· running jtui...");
     const startedAt = Date.now();
     abortPoll = new AbortController();
     runningTaskId = "starting";
@@ -544,58 +614,62 @@ export const JTUI_PAGE_HTML = `<!doctype html>
     updateControls();
 
     try {
-      let snap = await api(
+      const snap = await api(
         "/v1/agents/" + encodeURIComponent(AGENT_NAME) + "/runs",
         "POST",
         { prompt, cwd, wait_ms: 0 },
         abortPoll.signal,
       );
       runningTaskId = snap.id;
-      let stdoutOffset = 0;
-      let stderrOffset = 0;
-
-      const appendChunk = (s) => {
-        const stick = isNearBottom();
-        if (s.stderr) {
-          outStderr.style.display = "block";
-          outStderr.textContent += s.stderr;
-        }
-        if (s.stdout) {
-          outStdout.style.display = "block";
-          outStdout.textContent += s.stdout;
-        }
-        stdoutOffset = s.nextStdoutOffset;
-        stderrOffset = s.nextStderrOffset;
-        if (stick) scrollToBottom();
-      };
-
-      appendChunk(snap);
-
-      while (snap.state === "running") {
-        const qs = "?wait_ms=" + POLL_WAIT_MS + "&stdout_offset=" + stdoutOffset + "&stderr_offset=" + stderrOffset;
-        snap = await api("/v1/tasks/" + encodeURIComponent(snap.id) + qs, "GET", undefined, abortPoll.signal);
-        appendChunk(snap);
-      }
-
-      const elapsed = formatDuration(Date.now() - startedAt);
-      if (snap.state === "exited" && snap.exitCode === 0) {
-        outStatus.className = "out-status";
-        outStatus.textContent = "· done (exit 0, " + elapsed + ")";
-      } else {
-        outStatus.className = "out-status is-err";
-        if (outStderr.textContent.trim().length > 0) outStderr.classList.add("is-err");
-        const detail = snap.state === "exited" ? "exit " + snap.exitCode : snap.state;
-        outStatus.textContent = "✗ " + detail + " (" + elapsed + ")";
-      }
-      if (snap.truncated) {
-        outStatus.textContent += " [output truncated]";
-      }
-      setStatus("ready", "ready");
+      saveActiveTask({ id: snap.id, prompt, startedAt });
+      await followTask(snap.id, parts, startedAt, snap);
     } catch (err) {
-      outStatus.className = "out-status is-err";
-      outStatus.textContent = "✗ " + ((err && err.message) || String(err));
+      if (err && err.name === "AbortError") return;
+      if (runningTaskId === "starting" || (err && err.status === 404)) saveActiveTask(null);
+      parts.outStatus.className = "out-status is-err";
+      parts.outStatus.textContent = "✗ " + ((err && err.message) || String(err));
       setStatus(connected ? "ready" : "error", connected ? "ready" : "error");
       setError((err && err.message) || String(err));
+    } finally {
+      runningTaskId = null;
+      abortPoll = null;
+      updateControls();
+      if (connected) promptInput.focus();
+      if (isNearBottom()) scrollToBottom();
+    }
+  }
+
+  async function reattachTask(saved) {
+    setError("");
+    const prompt = typeof saved.prompt === "string" && saved.prompt ? saved.prompt : "task " + saved.id;
+    const startedAt = typeof saved.startedAt === "number" ? saved.startedAt : Date.now();
+    const parts = createRunEntry(prompt, "· reattaching to jtui...");
+    abortPoll = new AbortController();
+    runningTaskId = saved.id;
+    setStatus("running", "running");
+    updateControls();
+
+    try {
+      const snap = await api(
+        "/v1/tasks/" + encodeURIComponent(saved.id) + "?wait_ms=0&stdout_offset=0&stderr_offset=0",
+        "GET",
+        undefined,
+        abortPoll.signal,
+      );
+      await followTask(saved.id, parts, startedAt, snap);
+    } catch (err) {
+      if (err && err.name === "AbortError") return;
+      if (err && err.status === 404) {
+        saveActiveTask(null);
+        parts.outStatus.className = "out-status";
+        parts.outStatus.textContent = "· previous task is no longer available on this node";
+        setStatus("ready", "ready");
+      } else {
+        parts.outStatus.className = "out-status is-err";
+        parts.outStatus.textContent = "✗ " + ((err && err.message) || String(err));
+        setStatus(connected ? "ready" : "error", connected ? "ready" : "error");
+        setError((err && err.message) || String(err));
+      }
     } finally {
       runningTaskId = null;
       abortPoll = null;
@@ -654,6 +728,7 @@ export const JTUI_PAGE_HTML = `<!doctype html>
     mNode.textContent = "-";
     storageSet(TOKEN_STORAGE_KEY, "");
     storageSet(CWD_STORAGE_KEY, "");
+    saveActiveTask(null);
     setError("");
     setStatus("", "disconnected");
     updateControls();
