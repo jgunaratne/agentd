@@ -35,9 +35,9 @@ function run(...argv: string[]): Promise<number> {
 
 describe("normalizeServerKey and lookupTokenInMap", () => {
 	it("normalizes scheme, host, default port, and trailing slashes", () => {
-		expect(normalizeServerKey("HTTPS://Sea.Octo80.com:443///")).toBe("https://sea.octo80.com");
+		expect(normalizeServerKey("HTTPS://Node.Example:443///")).toBe("https://node.example");
 		expect(normalizeServerKey("http://localhost:80/api/")).toBe("http://localhost/api");
-		expect(normalizeServerKey("sea.octo80.com/")).toBe("sea.octo80.com");
+		expect(normalizeServerKey("node.example/")).toBe("node.example");
 	});
 
 	it("matches exact URL first, then origin, then host and hostname", () => {
@@ -88,16 +88,16 @@ describe("ClientTokenStore", () => {
 		const store = new ClientTokenStore(file);
 		expect(store.list()).toEqual([]);
 
-		expect(store.set("https://sea.octo80.com/", "tok-sea")).toBe("https://sea.octo80.com");
-		expect(store.set("https://junius.servehttp.com", "tok-www")).toBe("https://junius.servehttp.com");
-		expect(store.list()).toEqual(["https://junius.servehttp.com", "https://sea.octo80.com"]);
-		expect(store.get("https://sea.octo80.com")).toBe("tok-sea");
-		expect(store.get("https://junius.servehttp.com/")).toBe("tok-www");
+		expect(store.set("https://beta.example/", "tok-beta")).toBe("https://beta.example");
+		expect(store.set("https://alpha.example", "tok-alpha")).toBe("https://alpha.example");
+		expect(store.list()).toEqual(["https://alpha.example", "https://beta.example"]);
+		expect(store.get("https://beta.example")).toBe("tok-beta");
+		expect(store.get("https://alpha.example/")).toBe("tok-alpha");
 		expect(statSync(file).mode & 0o777).toBe(0o600);
 
-		expect(store.remove("https://sea.octo80.com/")).toBe(true);
-		expect(store.get("https://sea.octo80.com")).toBeUndefined();
-		expect(store.remove("https://sea.octo80.com")).toBe(false);
+		expect(store.remove("https://beta.example/")).toBe(true);
+		expect(store.get("https://beta.example")).toBeUndefined();
+		expect(store.remove("https://beta.example")).toBe(false);
 	});
 });
 
