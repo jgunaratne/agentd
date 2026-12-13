@@ -1,0 +1,22 @@
+import { describe, expect, it } from "vitest";
+import { JTUI_PAGE_HTML } from "../src/daemon/jtui-page.ts";
+
+describe("jtui page", () => {
+	it("serves a script that parses", () => {
+		// The page lives in a template literal, so a lone "\n" in its source
+		// becomes a raw newline inside a JS string and breaks the whole page.
+		const script = JTUI_PAGE_HTML.split("<script>")[1]?.split("</script>")[0] ?? "";
+		expect(script.length).toBeGreaterThan(0);
+		expect(() => new Function(script)).not.toThrow();
+	});
+
+	it("uses monospaced white-on-black terminal styling and bearer auth", () => {
+		expect(JTUI_PAGE_HTML).toContain("--bg: #000000");
+		expect(JTUI_PAGE_HTML).toContain("--text: #ffffff");
+		expect(JTUI_PAGE_HTML).toContain("monospace");
+		expect(JTUI_PAGE_HTML).toContain('type="password"');
+		expect(JTUI_PAGE_HTML).toContain("/v1/agents/");
+		expect(JTUI_PAGE_HTML).toContain("block-caret");
+		expect(JTUI_PAGE_HTML).toContain("caret-color: transparent");
+	});
+});

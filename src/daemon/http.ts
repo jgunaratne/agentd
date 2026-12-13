@@ -5,6 +5,7 @@ import { FILE_TOOLS, type JsonSchema, type PathGuard, type ToolScope } from "../
 import { AgentConfigError, type AgentDefinition, buildArgv, loadAgents, MAX_PROMPT_CHARS } from "./agents.ts";
 import { DEBUG_PAGE_HTML } from "./debug-page.ts";
 import { type EventCaller, type EventKind, EventLog } from "./events.ts";
+import { JTUI_PAGE_HTML } from "./jtui-page.ts";
 import { createMcpHandler } from "./mcp.ts";
 import { MAX_MESSAGE_CHARS, type Message, MessageLog } from "./messages.ts";
 import type { Peer, PeerStore } from "./peers.ts";
@@ -182,7 +183,7 @@ function clientAddress(request: IncomingMessage, headerName: string | undefined)
 	return last && last.length > 0 ? last : peer;
 }
 
-/** Build the handler for one node. Every route except /healthz and /debug needs a token. */
+/** Build the handler for one node. Every route except /healthz, /debug and /jtui needs a token. */
 export function createRequestHandler(
 	options: DaemonOptions,
 ): (request: IncomingMessage, response: ServerResponse) => void {
@@ -451,6 +452,17 @@ export function createRequestHandler(
 				...DEBUG_PAGE_HEADERS,
 			});
 			response.end(DEBUG_PAGE_HTML);
+			return;
+		}
+		if (method === "GET" && (url.pathname === "/jtui" || url.pathname === "/jtui/")) {
+			audit.recordable = false;
+			response.writeHead(200, {
+				"content-type": "text/html; charset=utf-8",
+				"content-length": Buffer.byteLength(JTUI_PAGE_HTML),
+				"cache-control": "no-store",
+				...DEBUG_PAGE_HEADERS,
+			});
+			response.end(JTUI_PAGE_HTML);
 			return;
 		}
 		if (url.pathname === "/mcp") {

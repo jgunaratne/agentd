@@ -520,6 +520,21 @@ describe("debug view", () => {
 	});
 });
 
+describe("jtui page", () => {
+	it("serves the terminal client HTML at /jtui and /jtui/ with security headers", async () => {
+		for (const path of ["/jtui", "/jtui/"]) {
+			const response = await fetch(`${daemon.url}${path}`);
+			expect(response.status).toBe(200);
+			expect(response.headers.get("content-type")).toBe("text/html; charset=utf-8");
+			expect(response.headers.get("cache-control")).toBe("no-store");
+			expect(response.headers.get("x-frame-options")).toBe("DENY");
+			expect(response.headers.get("content-security-policy")).toContain("connect-src 'self'");
+			const body = await response.text();
+			expect(body).toContain("agentd /jtui");
+		}
+	});
+});
+
 describe("startDaemon", () => {
 	it("refuses a non-loopback address while TLS is missing", async () => {
 		await expect(
