@@ -1,8 +1,10 @@
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
+import type { Socket } from "node:net";
 import { arch, platform } from "node:os";
 import { resolve } from "node:path";
 import { FILE_TOOLS, type JsonSchema, type PathGuard, type ToolScope } from "../tools/index.ts";
 import { AgentConfigError, type AgentDefinition, buildArgv, loadAgents, MAX_PROMPT_CHARS } from "./agents.ts";
+import { BandwidthMeter } from "./bandwidth.ts";
 import { DEBUG_PAGE_HTML } from "./debug-page.ts";
 import { type EventCaller, type EventKind, EventLog } from "./events.ts";
 import { HOME_PAGE_HTML } from "./home-page.ts";
@@ -70,7 +72,7 @@ export interface DaemonOptions {
 	agentEnv?: Record<string, string>;
 	/** Keeps the file tools away from keys and from the node's own state. */
 	guard?: PathGuard;
-	/** In-memory log of recent requests for /debug. Pass false to disable /debug. */
+	/** In-memory log of recent requests for /debug. Pass false to disable /debug and the byte counts it shows. */
 	eventLog?: EventLog | false;
 	/** Lets callers ask the node to revise its own code. Absent when the node cannot restart itself. */
 	revisions?: RevisionManager;
@@ -197,6 +199,10 @@ export function createRequestHandler(
 	const maxAuthFailures = options.maxAuthFailures ?? DEFAULT_MAX_AUTH_FAILURES;
 	const clientAddressHeader = options.clientAddressHeader?.trim().toLowerCase() || undefined;
 	const eventLog = options.eventLog === false ? undefined : (options.eventLog ?? new EventLog());
+	// Only the debug view shows the byte counts, so they are kept only when it is on.
+	const bandwidth = eventLog ? new BandwidthMeter() : undefined;
+	/** What has been counted on each connection so far. One connection can carry many requests. */
+	const counted = new WeakMap<Socket, { read: number; written: number }>();
 	const nodeStartedAt = Date.now();
 	const failures = new Map<string, { count: number; resetAt: number }>();
 
@@ -211,6 +217,8 @@ export function createRequestHandler(
 		request?: unknown;
 		recordable: boolean;
 		recorded: boolean;
+		/** False for the debug view's own requests, so that watching the byte counts does not move them. */
+		metered: boolean;
 	}
 
 	function recordAudit(audit: AuditContext, status: number, responseBody?: unknown): void {
@@ -240,6 +248,22 @@ export function createRequestHandler(
 	): void {
 		recordAudit(audit, status, body);
 		sendJson(response, status, body, headers);
+	}
+
+	/**
+	 * Once the answer is complete, adds what this request and its answer put on
+	 * the connection, headers included, to the byte counts. A connection reports
+	 * running totals, so what was counted on it before is taken off.
+	 */
+	function measure(request: IncomingMessage, response: ServerResponse, audit: AuditContext): void {
+		if (!bandwidth) return;
+		const socket = request.socket;
+		response.once("close", () => {
+			const before = counted.get(socket) ?? { read: 0, written: 0 };
+			const after = { read: socket.bytesRead, written: socket.bytesWritten };
+			counted.set(socket, after);
+			if (audit.metered) bandwidth.record(after.read - before.read, after.written - before.written);
+		});
 	}
 
 	/**
@@ -485,6 +509,7 @@ export function createRequestHandler(
 		}
 		if (method === "GET" && (url.pathname === "/debug" || url.pathname === "/debug/")) {
 			audit.recordable = false;
+			audit.metered = false;
 			if (!eventLog) throw new HttpError(404, "not_found", "No such route.");
 			requirePagePassword(request);
 			response.writeHead(200, {
@@ -547,7 +572,10 @@ export function createRequestHandler(
 
 		const resource = segments[1];
 		const id = segments[2];
-		if (resource === "debug") audit.recordable = false;
+		if (resource === "debug") {
+			audit.recordable = false;
+			audit.metered = false;
+		}
 
 		let caller: TokenRecord;
 		try {
@@ -626,6 +654,7 @@ export function createRequestHandler(
 					tasks: options.tasks.list(),
 					events: eventLog.list({ after, limit }),
 					latestId: eventLog.latestId,
+					bandwidth: bandwidth?.snapshot(),
 				});
 				return;
 			}
@@ -822,7 +851,9 @@ export function createRequestHandler(
 			caller: null,
 			recordable: true,
 			recorded: false,
+			metered: true,
 		};
+		measure(request, response, audit);
 		route(request, response, audit).catch((error: unknown) => {
 			if (response.headersSent) {
 				response.end();

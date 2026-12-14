@@ -3,7 +3,7 @@
  *
  * The HTML itself reveals nothing about the node. It asks the operator for an
  * admin token, sends it in the Authorization header (never a cookie), and polls
- * /v1/debug/events for live server state, tasks, and request logs.
+ * /v1/debug/events for live server state, tasks, bandwidth, and request logs.
  */
 export const DEBUG_PAGE_HTML = `<!doctype html>
 <html lang="en">
@@ -90,6 +90,10 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
   .event-summary { grid-template-columns: 1ch 8ch 3ch minmax(0, 1fr) auto 8ch; }
   .right { text-align: right; }
   .topo-row { grid-template-columns: minmax(0, 46ch) 3ch minmax(0, 32ch) 3ch minmax(0, 1fr); }
+  .bw-row { grid-template-columns: 4ch 3ch 9ch 18ch minmax(0, max-content); }
+  /* A strip that is wider than its cell is cut at its oldest (left) end, not its newest. */
+  .spark { display: flex; justify-content: flex-end; }
+  .spark > span { flex: none; }
   .cell { display: flex; column-gap: 1ch; }
   .cell > * { white-space: pre; }
   .cell > .grow { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; }
@@ -99,6 +103,11 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
   .event-body { display: none; padding-left: 2ch; }
   .event-item.open .event-body { display: block; }
   pre { white-space: pre-wrap; word-break: break-word; }
+  @media (max-width: 600px) {
+    /* On a narrow screen each strip gets a line to itself. */
+    .bw-row { grid-template-columns: 4ch 3ch 9ch minmax(0, 1fr); }
+    .spark { grid-column: 1 / -1; }
+  }
   @media (prefers-reduced-motion: reduce) {
     h1::after, .fresh { animation: none; }
   }
@@ -137,6 +146,16 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
     </div>
     <div id="topoEmpty" class="muted">(connect with an admin token to see connected computers and live traffic)</div>
     <div id="topoRows" style="display:none"></div>
+  </section>
+  <section class="gap">
+    <div class="line">
+      <span># bandwidth</span>
+      <span title="average over the last 5 seconds"><span class="muted">now</span> recv <span id="bwRecvNow">-</span> sent <span id="bwSentNow">-</span></span>
+      <span><span class="muted">since start</span> recv <span id="bwRecvTotal">-</span> sent <span id="bwSentTotal">-</span></span>
+      <span class="muted">(newest on the right; requests from this page are not counted)</span>
+    </div>
+    <div id="bwEmpty" class="muted">(connect with an admin token to see how much data this node receives and sends)</div>
+    <div id="bwRows" style="display:none"></div>
   </section>
   <section class="gap">
     <div class="line">
@@ -183,6 +202,7 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
   let nodeInfo = null;
   let events = [];
   let tasks = [];
+  let bandwidth = null;
   let selectedTaskId = null;
   let selectedClientKey = null;
   const openEventIds = new Set();
@@ -581,6 +601,97 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
     }
   }
 
+  function fmtBytes(n) {
+    if (n < 1024) return Math.round(n) + " B";
+    const units = ["KB", "MB", "GB", "TB"];
+    let value = n / 1024;
+    let unit = 0;
+    // 1023.95 and more would print as "1024.0", so it moves up a unit.
+    while (value >= 1023.95 && unit < units.length - 1) {
+      value /= 1024;
+      unit += 1;
+    }
+    return value.toFixed(1) + " " + units[unit];
+  }
+
+  const SPARK_LEVELS = "▁▂▃▄▅▆▇█";
+  const NOW_SECONDS = 5;
+
+  // One character per slot, oldest first: "." where nothing moved, otherwise a bar that is full at the peak.
+  function sparkline(values, peak) {
+    const strip = el("span");
+    let text = "";
+    let busy = false;
+    const flush = () => {
+      if (text) strip.appendChild(el("span", busy ? "" : "muted", text));
+      text = "";
+    };
+    for (const value of values) {
+      const moved = value > 0;
+      if (moved !== busy) {
+        flush();
+        busy = moved;
+      }
+      text += moved ? SPARK_LEVELS[Math.ceil((value / peak) * SPARK_LEVELS.length) - 1] : ".";
+    }
+    flush();
+    const cell = el("span", "spark");
+    cell.appendChild(strip);
+    return cell;
+  }
+
+  function bandwidthRow(label, span, per, values, title) {
+    let total = 0;
+    let peak = 0;
+    for (const value of values) {
+      total += value;
+      if (value > peak) peak = value;
+    }
+    const row = el("div", "row bw-row", undefined, title);
+    row.appendChild(el("span", "muted", label));
+    row.appendChild(el("span", "muted", span));
+    row.appendChild(el("span", "right", fmtBytes(total)));
+    row.appendChild(el("span", "muted", "peak " + fmtBytes(peak) + per));
+    row.appendChild(sparkline(values, peak));
+    return row;
+  }
+
+  // The rate now is the average of the last few seconds, so that it does not flicker between polls.
+  function showRate(node, values) {
+    let recent = 0;
+    for (const value of values.slice(-NOW_SECONDS)) recent += value;
+    node.textContent = fmtBytes(recent / NOW_SECONDS) + "/s";
+    node.className = recent > 0 ? "c-ok" : "muted";
+  }
+
+  function renderBandwidth() {
+    const rows = $("bwRows");
+    if (!bandwidth) {
+      for (const node of [$("bwRecvNow"), $("bwSentNow"), $("bwRecvTotal"), $("bwSentTotal")]) {
+        node.textContent = "-";
+        node.className = "";
+      }
+      rows.style.display = "none";
+      $("bwEmpty").style.display = "block";
+      return;
+    }
+    showRate($("bwRecvNow"), bandwidth.perSecond.received);
+    showRate($("bwSentNow"), bandwidth.perSecond.sent);
+    $("bwRecvTotal").textContent = fmtBytes(bandwidth.receivedBytes);
+    $("bwSentTotal").textContent = fmtBytes(bandwidth.sentBytes);
+    $("bwEmpty").style.display = "none";
+    rows.style.display = "block";
+    rows.textContent = "";
+    const windows = [
+      ["60s", "/s", bandwidth.perSecond, "one character per second for the last minute"],
+      ["60m", "/min", bandwidth.perMinute, "one character per minute for the last hour"],
+    ];
+    for (const [span, per, slots, note] of windows) {
+      rows.appendChild(bandwidthRow("recv", span, per, slots.received, "received by this node, " + note));
+      rows.appendChild(bandwidthRow("sent", span, per, slots.sent, "sent by this node, " + note));
+    }
+  }
+
   async function poll() {
     if (!token || paused) return;
     try {
@@ -596,6 +707,8 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
       $("mUptime").textContent = fmtUptime(data.node.uptimeMs);
       tasks = data.tasks || [];
       renderTasks();
+      bandwidth = data.bandwidth || null;
+      renderBandwidth();
       if (selectedTaskId) await refreshSelectedTask();
       const fresh = Array.isArray(data.events) ? data.events : [];
       if (fresh.length > 0) {
@@ -663,6 +776,7 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
     nodeInfo = null;
     events = [];
     tasks = [];
+    bandwidth = null;
     selectedTaskId = null;
     selectedClientKey = null;
     openEventIds.clear();
@@ -676,6 +790,7 @@ export const DEBUG_PAGE_HTML = `<!doctype html>
     taskDetail.classList.remove("open");
     updateClientFilterChip();
     renderTopology();
+    renderBandwidth();
     renderTasks();
     renderEvents();
   });

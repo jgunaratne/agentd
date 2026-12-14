@@ -502,6 +502,52 @@ describe("debug view", () => {
 		expect((afterClear.body as { events: unknown[] }).events).toEqual([]);
 	});
 
+	it("counts the bytes received and sent, leaving out the debug view's own requests", async () => {
+		interface Bandwidth {
+			receivedBytes: number;
+			sentBytes: number;
+			perSecond: { received: number[]; sent: number[] };
+			perMinute: { received: number[]; sent: number[] };
+		}
+		const bandwidth = async () =>
+			((await call("GET", "/v1/debug/events", tokens.admin)).body as { bandwidth: Bandwidth }).bandwidth;
+		const sum = (values: number[]) => values.reduce((total, value) => total + value, 0);
+
+		// So far only the debug view has called, and it is not counted.
+		await call("GET", "/debug");
+		expect(await bandwidth()).toMatchObject({ receivedBytes: 0, sentBytes: 0 });
+
+		// A large request counts as received, its short answer as sent.
+		await call("POST", "/v1/tools/write", tokens.write, { args: { path: "big.txt", content: "x".repeat(50_000) } });
+		const uploaded = await bandwidth();
+		expect(uploaded.receivedBytes).toBeGreaterThan(50_000);
+		expect(uploaded.receivedBytes).toBeLessThan(60_000);
+		expect(uploaded.sentBytes).toBeGreaterThan(0);
+		expect(uploaded.sentBytes).toBeLessThan(2_000);
+
+		// A short request with a large answer counts the other way round.
+		await call("POST", "/v1/tasks", tokens.exec, { command: "printf '%040000d' 0" });
+		const downloaded = await bandwidth();
+		expect(downloaded.sentBytes - uploaded.sentBytes).toBeGreaterThan(40_000);
+		expect(downloaded.sentBytes - uploaded.sentBytes).toBeLessThan(50_000);
+		expect(downloaded.receivedBytes - uploaded.receivedBytes).toBeGreaterThan(0);
+		expect(downloaded.receivedBytes - uploaded.receivedBytes).toBeLessThan(2_000);
+
+		// Each window has sixty slots, and this soon after the start they hold everything.
+		for (const slots of [downloaded.perSecond, downloaded.perMinute]) {
+			expect(slots.received).toHaveLength(60);
+			expect(slots.sent).toHaveLength(60);
+			expect(sum(slots.received)).toBe(downloaded.receivedBytes);
+			expect(sum(slots.sent)).toBe(downloaded.sentBytes);
+		}
+
+		// Watching the counts did not move them.
+		expect(await bandwidth()).toMatchObject({
+			receivedBytes: downloaded.receivedBytes,
+			sentBytes: downloaded.sentBytes,
+		});
+	});
+
 	it("returns 404 for /debug and /v1/debug/events when disabled", async () => {
 		const quiet = await startDaemon({
 			name: "quiet-node",

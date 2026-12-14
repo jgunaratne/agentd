@@ -88,7 +88,7 @@ One package with no runtime dependency outside Node's standard library.
 | `src/daemon/agents.ts` | The agent programs a node may start | built |
 | `src/daemon/env-file.ts` | Reads the env file whose variables agent runs receive | built |
 | `src/daemon/protect.ts` | Keeps the file tools away from env files and node state | built |
-| `src/daemon/events.ts`, `src/daemon/debug-page.ts` | Recent requests in memory, and the page that shows them | built |
+| `src/daemon/events.ts`, `src/daemon/bandwidth.ts`, `src/daemon/debug-page.ts` | Recent requests and byte counts in memory, and the page that shows them | built |
 | `src/daemon/peers.ts`, `src/daemon/messages.ts` | The peers a node can call, and the message log it shares with them | built |
 | `src/daemon/mcp.ts` | The MCP endpoint: the node's tools for any MCP client | built |
 | `src/daemon/revisions.ts` | Self-revision: working copy, checks, staging, and settling after a restart | built |
@@ -345,7 +345,7 @@ Known limits:
 | `POST /v1/messages` | exec | Post a message, which is relayed to peers | built |
 | `POST /mcp` | token | MCP JSON-RPC, stateless | built |
 | `GET /debug` | none for the page | Web debug view | built |
-| `GET`, `DELETE /v1/debug/events` | admin | The view's data: recent requests, and clearing them | built |
+| `GET`, `DELETE /v1/debug/events` | admin | The view's data: recent requests and byte counts, and clearing the requests | built |
 
 Request fields use the tools' naming (`timeout_ms`, `wait_ms`). Task snapshots
 use camelCase (`exitCode`, `nextStdoutOffset`).
@@ -404,6 +404,15 @@ the full arguments, the full result, the duration. Nothing is written to disk.
 polls for new records and shows them live. The buffer is bounded and
 `--no-debug` turns the view and the recording off. The page sends the token in a header rather than a
 cookie, so another site cannot read the data through the browser.
+
+The daemon also counts the bytes it receives and sends: HTTP headers and
+bodies, taken from each connection's own counters when an answer is complete.
+It keeps the totals since it started, one slot for each of the last 60 seconds
+and one for each of the last 60 minutes, and the page shows them as the rate
+right now and as strips over time. Requests from the debug view itself are not
+counted, so watching does not move the figures. Behind a reverse proxy these
+are the bytes between the proxy and the node. `--no-debug` turns the counting
+off as well.
 
 ## Security
 

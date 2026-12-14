@@ -132,11 +132,13 @@ All `/v1/*` routes require `Authorization: Bearer <token>`.
 | `DELETE /v1/tasks/:id` | `exec` | Kill a running task |
 | `GET /v1/agents` | `exec` | List configured agents |
 | `POST /v1/agents/:name/runs` | `exec` | Start an agent run (tracked as a task) |
-| `GET`, `DELETE /v1/debug/events` | `admin` | Read or clear the in-memory request log |
+| `GET`, `DELETE /v1/debug/events` | `admin` | Read the in-memory request log and the bandwidth counts, or clear the log |
 
 ### Web Debug View
 
 Visit `/debug` and enter an `admin`-scoped bearer token (`bin/agentd token create --name debug --scope admin`) to view live requests, full arguments/results, and active task output. To make the browser ask for a user name and password before it even shows `/debug` or `/jtui`, put one line `USER:PASSWORD` in `~/.agentd/page-password` (mode 600; an empty password locks the pages), or run `bin/agentd page-password set [--user NAME]` on the node to store a hash instead (the user name defaults to the account agentd runs as; `page-password clear` removes the file and opens the pages). Changes take effect without a restart. Logs are kept in a bounded in-memory buffer only (nothing is written to disk) and can be disabled with `--no-debug`.
+
+The page also shows bandwidth: the bytes the node received and sent in each of the last 60 seconds and each of the last 60 minutes, the rate right now, and the totals since it started. The counts cover HTTP headers and bodies as the node sees them (behind a reverse proxy, that is the traffic between the proxy and the node) and leave out the debug view's own requests. They are numbers in memory only, and `--no-debug` turns them off too.
 
 ## Development
 
