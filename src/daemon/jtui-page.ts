@@ -241,6 +241,31 @@ export const JTUI_PAGE_HTML = `<!doctype html>
     column-gap: 1ch;
     flex-shrink: 0;
   }
+  @media (max-width: 720px), (any-pointer: coarse) {
+    /* Avoid tap zoom without disabling pinch zoom. Keep both prompt layers aligned. */
+    body {
+      touch-action: manipulation;
+      height: var(--visible-height, 100dvh);
+      overflow-wrap: anywhere;
+    }
+    input, .prompt-wrap { font-size: max(16px, 1rem); }
+    header { max-height: 55%; overflow-y: auto; }
+    .line { column-gap: 1ch; }
+    .line > span { min-width: 0; }
+    .field {
+      display: flex;
+      align-items: center;
+      gap: 1ch;
+      flex: 1 1 18rem;
+    }
+    .field input { flex: 1; min-width: 0; min-height: 44px; }
+    button { min-height: 44px; min-width: 44px; }
+    #authForm > span:last-child { display: flex; flex-wrap: wrap; gap: 8px; }
+    form#promptForm { padding-block: 0.25em; padding-bottom: max(0.25em, env(safe-area-inset-bottom)); }
+    .prompt-wrap, .prompt-mirror { max-height: max(44px, var(--prompt-limit, 30dvh)); }
+    .prompt-mirror { min-height: 44px; }
+    #promptInput, .prompt-mirror, #inputSigil { padding-block: 10px; }
+  }
   @media (prefers-reduced-motion: reduce) {
     h1::after, .block-caret { animation: none; }
   }
@@ -252,10 +277,10 @@ export const JTUI_PAGE_HTML = `<!doctype html>
     <h1>agentd /jtui</h1>
     <span><span id="dot" class="status-dot">&#9679;</span> <span id="mStatus">disconnected</span></span>
     <span><span class="muted">node</span> <span id="mNode">-</span></span>
-    <span><label for="cwdInput" class="muted">cwd</label> <input id="cwdInput" type="text" placeholder="-" autocomplete="off" spellcheck="false" disabled></span>
+    <span class="field"><label for="cwdInput" class="muted">cwd</label> <input id="cwdInput" type="text" placeholder="-" autocomplete="off" spellcheck="false" disabled></span>
   </div>
   <form id="authForm" class="line">
-    <span><label for="tokenInput" class="muted">token&gt;</label> <input id="tokenInput" type="password" placeholder="exec or admin bearer token" autocomplete="off"></span>
+    <span class="field"><label for="tokenInput" class="muted">token&gt;</label> <input id="tokenInput" type="password" placeholder="exec or admin bearer token" autocomplete="off"></span>
     <span>
       <button id="connectBtn" type="submit">connect</button>
       <button id="forgetBtn" type="button" disabled>forget</button>
@@ -269,7 +294,7 @@ export const JTUI_PAGE_HTML = `<!doctype html>
   <span id="inputSigil" class="disabled">&#10095;</span>
   <div class="prompt-wrap">
     <div id="promptMirror" class="prompt-mirror" aria-hidden="true"></div>
-    <textarea id="promptInput" rows="1" disabled spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" data-gramm="false" data-enable-grammarly="false" data-lpignore="true" data-1p-ignore></textarea>
+    <textarea aria-label="Prompt" id="promptInput" rows="1" disabled spellcheck="false" autocomplete="off" autocorrect="off" autocapitalize="off" data-gramm="false" data-enable-grammarly="false" data-lpignore="true" data-1p-ignore></textarea>
   </div>
   <div class="prompt-actions">
     <button id="sendBtn" type="submit" disabled>send</button>
@@ -278,6 +303,18 @@ export const JTUI_PAGE_HTML = `<!doctype html>
 </form>
 <script>
 (() => {
+  // Mobile keyboards can shrink the visual viewport without changing dvh.
+  const viewport = window.visualViewport;
+  function fitKeyboard() {
+    if (viewport.scale !== 1) return;
+    document.body.style.setProperty("--visible-height", viewport.height + "px");
+    document.body.style.setProperty("--prompt-limit", viewport.height * 0.3 + "px");
+  }
+  if (viewport) {
+    viewport.addEventListener("resize", fitKeyboard);
+    fitKeyboard();
+  }
+
   const AGENT_NAME = "jtui";
   const TOKEN_STORAGE_KEY = "agentd_jtui_token";
   const CWD_STORAGE_KEY = "agentd_jtui_cwd";

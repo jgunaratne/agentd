@@ -2,6 +2,12 @@ import { describe, expect, it } from "vitest";
 import { JTUI_PAGE_HTML } from "../src/daemon/jtui-page.ts";
 
 describe("jtui page", () => {
+	it("keeps touch inputs and the prompt mirror at a readable size without locking zoom", () => {
+		expect(JTUI_PAGE_HTML).toContain("input, .prompt-wrap { font-size: max(16px, 1rem); }");
+		expect(JTUI_PAGE_HTML).toContain("touch-action: manipulation");
+		expect(JTUI_PAGE_HTML).not.toMatch(/maximum-scale|user-scalable/);
+	});
+
 	it("serves a script that parses", () => {
 		// The page lives in a template literal, so a lone "\n" in its source
 		// becomes a raw newline inside a JS string and breaks the whole page.
