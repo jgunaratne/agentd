@@ -62,7 +62,6 @@ export const JTUI_PAGE_HTML = `<!doctype html>
     row-gap: 0.25em;
   }
   h1::before { content: "$ "; color: var(--ok); }
-  h1::after { content: "█"; color: var(--ok); animation: blink 1.1s steps(1) infinite; }
   @keyframes blink { 50% { opacity: 0; } }
   .muted { color: var(--muted); }
   .c-ok { color: var(--ok); }
@@ -267,7 +266,7 @@ export const JTUI_PAGE_HTML = `<!doctype html>
     #promptInput, .prompt-mirror, #inputSigil { padding-block: 10px; }
   }
   @media (prefers-reduced-motion: reduce) {
-    h1::after, .block-caret { animation: none; }
+    .block-caret { animation: none; }
   }
 </style>
 </head>
