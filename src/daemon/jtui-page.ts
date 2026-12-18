@@ -380,7 +380,7 @@ export const JTUI_PAGE_HTML = `<!doctype html>
   }
   function trimTextTail(text, maxChars) {
     if (!text || text.length <= maxChars) return text || "";
-    return "...[earlier output omitted]\n" + text.slice(text.length - maxChars);
+    return "...[earlier output omitted]\\n" + text.slice(text.length - maxChars);
   }
   function persistTranscriptNow() {
     if (saveTranscriptTimer !== null) {
