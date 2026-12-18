@@ -319,6 +319,8 @@ export const JTUI_PAGE_HTML = `<!doctype html>
   const TASK_STORAGE_KEY = "agentd_jtui_active_task";
   const TRANSCRIPT_STORAGE_KEY = "agentd_jtui_transcript";
   const HISTORY_STORAGE_KEY = "agentd_jtui_history";
+  const QUEUE_STORAGE_KEY = "agentd_jtui_queue";
+  const DRAFT_STORAGE_KEY = "agentd_jtui_draft";
   const MAX_TRANSCRIPT_ENTRIES = 50;
   const MAX_TRANSCRIPT_CHARS = 250000;
   const MAX_HISTORY_ENTRIES = 100;
@@ -330,8 +332,12 @@ export const JTUI_PAGE_HTML = `<!doctype html>
   let runningTaskId = null;
   let abortPoll = null;
   let unloading = false;
+  let stopRequested = false;
   const transcript = [];
   const runEntriesByTaskId = new Map();
+  const runEntriesByQueueId = new Map();
+  const queuedPrompts = [];
+  let queueSeq = 0;
   let saveTranscriptTimer = null;
   const history = [];
   let historyIndex = -1;
@@ -396,6 +402,7 @@ export const JTUI_PAGE_HTML = `<!doctype html>
         return {
           type: "run",
           taskId: item.taskId || null,
+          queueId: item.queueId || null,
           prompt: item.prompt || "",
           stdout: trimTextTail(item.stdout, 100000),
           stderr: trimTextTail(item.stderr, 50000),
@@ -456,10 +463,51 @@ export const JTUI_PAGE_HTML = `<!doctype html>
       }
     } catch {}
   }
+  function persistQueue() {
+    if (queuedPrompts.length === 0) {
+      storageSet(QUEUE_STORAGE_KEY, "");
+      return;
+    }
+    storageSet(QUEUE_STORAGE_KEY, JSON.stringify(queuedPrompts));
+  }
+  function loadQueue() {
+    const raw = storageGet(QUEUE_STORAGE_KEY);
+    if (!raw) return;
+    try {
+      const parsed = JSON.parse(raw);
+      if (Array.isArray(parsed)) {
+        for (const item of parsed) {
+          if (item && typeof item.prompt === "string" && item.prompt) {
+            const id = typeof item.id === "string" && item.id ? item.id : "q-" + Date.now() + "-" + (++queueSeq);
+            queuedPrompts.push({ id, prompt: item.prompt });
+          }
+        }
+      }
+    } catch {}
+  }
+  function clearQueue(cancelEntries) {
+    if (cancelEntries) {
+      for (const item of queuedPrompts) {
+        const parts = runEntriesByQueueId.get(item.id);
+        if (parts) {
+          parts.outStatus.className = "out-status";
+          parts.outStatus.textContent = "· cancelled";
+          parts.record.statusCls = parts.outStatus.className;
+          parts.record.status = parts.outStatus.textContent;
+          parts.record.queueId = null;
+          runEntriesByQueueId.delete(item.id);
+        }
+      }
+      persistTranscriptNow();
+    }
+    queuedPrompts.length = 0;
+    persistQueue();
+  }
   function clearTranscript() {
     terminal.textContent = "";
     transcript.length = 0;
     runEntriesByTaskId.clear();
+    runEntriesByQueueId.clear();
     persistTranscriptNow();
   }
 
@@ -575,16 +623,20 @@ export const JTUI_PAGE_HTML = `<!doctype html>
   function updateControls() {
     const busy = runningTaskId !== null;
     cwdInput.disabled = !connected || busy;
-    promptInput.disabled = !connected || busy;
-    sendBtn.disabled = !connected || busy;
-    sendBtn.style.display = busy ? "none" : "";
+    promptInput.disabled = !connected;
+    sendBtn.disabled = !connected;
+    sendBtn.style.display = "";
+    sendBtn.textContent = busy ? "queue" : "send";
     stopBtn.style.display = busy ? "" : "none";
     stopBtn.disabled = !busy;
     forgetBtn.disabled = !token;
     if (!connected) {
       promptPlaceholder = "connect with a bearer token to start jtui...";
     } else if (busy) {
-      promptPlaceholder = "jtui is running... (Ctrl+C or [stop] to interrupt)";
+      const qCount = queuedPrompts.length;
+      promptPlaceholder = qCount > 0
+        ? "jtui is running (" + qCount + " queued) — keep typing to queue another message..."
+        : "jtui is running — keep typing to queue the next message...";
     } else {
       promptPlaceholder = "message jtui (Enter to send, Shift+Enter for newline, /help for commands)";
     }
@@ -633,6 +685,8 @@ export const JTUI_PAGE_HTML = `<!doctype html>
       }
       if (active) {
         reattachTask(active);
+      } else if (queuedPrompts.length > 0) {
+        drainQueue();
       } else {
         promptInput.focus();
       }
@@ -648,6 +702,9 @@ export const JTUI_PAGE_HTML = `<!doctype html>
 
   async function stopRunning() {
     if (!runningTaskId || !token) return;
+    stopRequested = true;
+    clearQueue(true);
+    updateControls();
     const taskId = runningTaskId;
     stopBtn.disabled = true;
     try {
@@ -723,6 +780,7 @@ export const JTUI_PAGE_HTML = `<!doctype html>
     const record = {
       type: "run",
       taskId: options.taskId || null,
+      queueId: options.queueId || null,
       prompt,
       stdout: options.stdout || "",
       stderr: options.stderr || "",
@@ -734,6 +792,7 @@ export const JTUI_PAGE_HTML = `<!doctype html>
     transcript.push(record);
     const parts = { outStdout, outStderr, outStatus, record };
     if (record.taskId) runEntriesByTaskId.set(record.taskId, parts);
+    if (record.queueId) runEntriesByQueueId.set(record.queueId, parts);
     if (!options.skipPersist) persistTranscriptNow();
     return parts;
   }
@@ -745,6 +804,7 @@ export const JTUI_PAGE_HTML = `<!doctype html>
       if (item.type === "run") {
         createRunEntry(item.prompt || "", item.status || "", {
           taskId: item.taskId || null,
+          queueId: item.queueId || null,
           stdout: item.stdout || "",
           stderr: item.stderr || "",
           stderrErr: Boolean(item.stderrErr),
@@ -830,13 +890,44 @@ export const JTUI_PAGE_HTML = `<!doctype html>
     setStatus("ready", "ready");
   }
 
-  async function runPrompt(prompt) {
+  function enqueuePrompt(prompt) {
+    const id = "q-" + Date.now() + "-" + (++queueSeq);
+    queuedPrompts.push({ id, prompt });
+    persistQueue();
+    createRunEntry(prompt, "· queued (will run next)...", { queueId: id });
+    updateControls();
+  }
+
+  function drainQueue() {
+    if (unloading || !connected || runningTaskId !== null || queuedPrompts.length === 0) return;
+    const next = queuedPrompts.shift();
+    persistQueue();
+    const existing = runEntriesByQueueId.get(next.id) || null;
+    if (existing) {
+      runEntriesByQueueId.delete(next.id);
+      existing.record.queueId = null;
+    }
+    runPrompt(next.prompt, existing);
+  }
+
+  async function runPrompt(prompt, existingParts) {
     const cwd = cwdInput.value.trim() || defaultCwd;
     storageSet(CWD_STORAGE_KEY, cwd);
     setError("");
+    stopRequested = false;
 
     const startedAt = Date.now();
-    const parts = createRunEntry(prompt, "· running jtui...", { startedAt });
+    let parts = existingParts || null;
+    if (parts) {
+      parts.record.startedAt = startedAt;
+      parts.outStatus.className = "out-status is-run";
+      parts.outStatus.textContent = "· running jtui...";
+      parts.record.statusCls = parts.outStatus.className;
+      parts.record.status = parts.outStatus.textContent;
+      persistTranscriptNow();
+    } else {
+      parts = createRunEntry(prompt, "· running jtui...", { startedAt });
+    }
     abortPoll = new AbortController();
     runningTaskId = "starting";
     setStatus("running", "running");
@@ -867,11 +958,15 @@ export const JTUI_PAGE_HTML = `<!doctype html>
       setError((err && err.message) || String(err));
     } finally {
       if (!unloading) {
+        const wasStopped = stopRequested;
+        stopRequested = false;
         runningTaskId = null;
         abortPoll = null;
         updateControls();
-        if (connected) promptInput.focus();
         if (isNearBottom()) scrollToBottom();
+        if (!wasStopped && connected && queuedPrompts.length > 0) {
+          drainQueue();
+        }
       }
     }
   }
@@ -924,11 +1019,15 @@ export const JTUI_PAGE_HTML = `<!doctype html>
       }
     } finally {
       if (!unloading) {
+        const wasStopped = stopRequested;
+        stopRequested = false;
         runningTaskId = null;
         abortPoll = null;
         updateControls();
-        if (connected) promptInput.focus();
         if (isNearBottom()) scrollToBottom();
+        if (!wasStopped && connected && queuedPrompts.length > 0) {
+          drainQueue();
+        }
       }
     }
   }
@@ -983,10 +1082,12 @@ export const JTUI_PAGE_HTML = `<!doctype html>
     storageSet(TOKEN_STORAGE_KEY, "");
     storageSet(CWD_STORAGE_KEY, "");
     saveActiveTask(null);
+    clearQueue(false);
     clearTranscript();
     history.length = 0;
     historyIndex = -1;
     persistHistory();
+    storageSet(DRAFT_STORAGE_KEY, "");
     setError("");
     setStatus("", "disconnected");
     updateControls();
@@ -1008,10 +1109,11 @@ export const JTUI_PAGE_HTML = `<!doctype html>
 
   promptForm.addEventListener("submit", (e) => {
     e.preventDefault();
-    if (!connected || runningTaskId !== null) return;
+    if (!connected) return;
     const raw = promptInput.value;
     if (!raw.trim()) return;
     promptInput.value = "";
+    storageSet(DRAFT_STORAGE_KEY, "");
     resizeInput();
     if (history[history.length - 1] !== raw) {
       history.push(raw);
@@ -1020,10 +1122,17 @@ export const JTUI_PAGE_HTML = `<!doctype html>
     historyIndex = history.length;
     draftInput = "";
     if (handleLocalCommand(raw)) return;
+    if (runningTaskId !== null) {
+      enqueuePrompt(raw);
+      return;
+    }
     runPrompt(raw);
   });
 
-  promptInput.addEventListener("input", resizeInput);
+  promptInput.addEventListener("input", () => {
+    storageSet(DRAFT_STORAGE_KEY, promptInput.value);
+    resizeInput();
+  });
   promptInput.addEventListener("keyup", renderPromptMirror);
   promptInput.addEventListener("click", renderPromptMirror);
   promptInput.addEventListener("select", renderPromptMirror);
@@ -1067,7 +1176,8 @@ export const JTUI_PAGE_HTML = `<!doctype html>
   document.addEventListener("keydown", (e) => {
     if (e.ctrlKey && !e.metaKey && !e.altKey && e.key.toLowerCase() === "c") {
       const sel = window.getSelection();
-      if (runningTaskId && (!sel || sel.toString().length === 0)) {
+      const inputHasSel = document.activeElement === promptInput && promptInput.selectionStart !== promptInput.selectionEnd;
+      if (runningTaskId && !inputHasSel && (!sel || sel.toString().length === 0)) {
         e.preventDefault();
         stopRunning();
       }
@@ -1092,6 +1202,12 @@ export const JTUI_PAGE_HTML = `<!doctype html>
 
   loadHistory();
   restoreTranscript();
+  loadQueue();
+  const savedDraft = storageGet(DRAFT_STORAGE_KEY);
+  if (savedDraft) {
+    promptInput.value = savedDraft;
+    resizeInput();
+  }
   if (transcript.length === 0) {
     appendSystem("jtui web terminal — connect with an exec or admin bearer token to begin.");
   }

@@ -35,4 +35,12 @@ describe("jtui page", () => {
 		expect(JTUI_PAGE_HTML).toContain("pagehide");
 		expect(JTUI_PAGE_HTML).toContain("stdout_offset=0&stderr_offset=0");
 	});
+
+	it("keeps the prompt editable and queues follow-up messages while jtui is running", () => {
+		expect(JTUI_PAGE_HTML).toContain("promptInput.disabled = !connected;");
+		expect(JTUI_PAGE_HTML).toContain("agentd_jtui_queue");
+		expect(JTUI_PAGE_HTML).toContain("agentd_jtui_draft");
+		expect(JTUI_PAGE_HTML).toContain("enqueuePrompt");
+		expect(JTUI_PAGE_HTML).toContain("drainQueue");
+	});
 });
