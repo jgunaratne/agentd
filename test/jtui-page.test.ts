@@ -2,8 +2,8 @@ import { describe, expect, it } from "vitest";
 import { JTUI_PAGE_HTML } from "../src/daemon/jtui-page.ts";
 
 describe("jtui page", () => {
-	it("keeps touch inputs and the prompt mirror at a readable size without locking zoom", () => {
-		expect(JTUI_PAGE_HTML).toContain("input, .prompt-wrap { font-size: max(16px, 1rem); }");
+	it("keeps all page text the same size without locking zoom", () => {
+		expect(JTUI_PAGE_HTML).toContain("html, body { font-size: 16px; }");
 		expect(JTUI_PAGE_HTML).toContain("touch-action: manipulation");
 		expect(JTUI_PAGE_HTML).not.toMatch(/maximum-scale|user-scalable/);
 	});
@@ -26,9 +26,13 @@ describe("jtui page", () => {
 		expect(JTUI_PAGE_HTML).toContain("caret-color: transparent");
 	});
 
-	it("persists the active task id and reattaches after a page refresh", () => {
+	it("persists the transcript, history, and active task across page refreshes", () => {
 		expect(JTUI_PAGE_HTML).toContain("agentd_jtui_active_task");
+		expect(JTUI_PAGE_HTML).toContain("agentd_jtui_transcript");
+		expect(JTUI_PAGE_HTML).toContain("agentd_jtui_history");
 		expect(JTUI_PAGE_HTML).toContain("reattachTask");
+		expect(JTUI_PAGE_HTML).toContain("findRunningAgentTask");
+		expect(JTUI_PAGE_HTML).toContain("pagehide");
 		expect(JTUI_PAGE_HTML).toContain("stdout_offset=0&stderr_offset=0");
 	});
 });
