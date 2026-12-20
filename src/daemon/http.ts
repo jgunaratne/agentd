@@ -1,5 +1,11 @@
-import { createServer, type IncomingMessage, type Server, type ServerResponse } from "node:http";
-import type { Socket } from "node:net";
+import {
+	createServer,
+	request as httpRequest,
+	type IncomingMessage,
+	type Server,
+	type ServerResponse,
+} from "node:http";
+import { connect as netConnect, type Socket } from "node:net";
 import { arch, platform } from "node:os";
 import { resolve } from "node:path";
 import { FILE_TOOLS, type JsonSchema, type PathGuard, type ToolScope } from "../tools/index.ts";
@@ -50,6 +56,24 @@ export const DEBUG_PAGE_HEADERS: Record<string, string> = {
 	"x-content-type-options": "nosniff",
 	"referrer-policy": "no-referrer",
 };
+const ANDROID_REMOTE_PORT = Number(process.env.AGENTD_ANDROID_PORT) || 8787;
+const ANDROID_PAGE_HEADERS: Record<string, string> = {
+	"content-security-policy": [
+		"default-src 'none'",
+		"script-src 'self'",
+		"style-src 'self'",
+		"connect-src 'self' ws: wss:",
+		"img-src 'self' data: blob:",
+		"base-uri 'none'",
+		"form-action 'none'",
+		"frame-ancestors 'none'",
+	].join("; "),
+	"x-frame-options": "DENY",
+	"x-content-type-options": "nosniff",
+	"referrer-policy": "no-referrer",
+};
+const ANDROID_STATIC_PATHS = new Set(["/android/", "/android/styles.css", "/android/app.js", "/android/markdown.js"]);
+
 /** The routes one node will pass on to a peer. */
 const FORWARDABLE = ["info", "tools", "tasks", "agents", "messages"];
 
@@ -533,6 +557,107 @@ export function createRequestHandler(
 			response.end(JTUI_PAGE_HTML);
 			return;
 		}
+		if (method === "GET" && url.pathname === "/android") {
+			audit.recordable = false;
+			requirePagePassword(request);
+			response.writeHead(302, { location: "/android/", "cache-control": "no-store" });
+			response.end();
+			return;
+		}
+		if (method === "GET" && ANDROID_STATIC_PATHS.has(url.pathname)) {
+			audit.recordable = false;
+			requirePagePassword(request);
+			const targetPath = url.pathname.slice("/android".length) || "/";
+			await new Promise<void>((done, failed) => {
+				const upstream = httpRequest(
+					{ hostname: "127.0.0.1", port: ANDROID_REMOTE_PORT, path: targetPath, method: "GET" },
+					(upRes) => {
+						const chunks: Buffer[] = [];
+						upRes.on("data", (chunk: Buffer) => chunks.push(chunk));
+						upRes.on("end", () => {
+							const body = Buffer.concat(chunks);
+							const contentType =
+								typeof upRes.headers["content-type"] === "string"
+									? upRes.headers["content-type"]
+									: "application/octet-stream";
+							response.writeHead(upRes.statusCode ?? 200, {
+								"content-type": contentType,
+								"content-length": body.length,
+								"cache-control": "no-store",
+								...(targetPath === "/" ? ANDROID_PAGE_HEADERS : {}),
+							});
+							response.end(body);
+							done();
+						});
+					},
+				);
+				upstream.on("error", () =>
+					failed(
+						new HttpError(
+							502,
+							"bad_gateway",
+							`Android remote service is not running on 127.0.0.1:${ANDROID_REMOTE_PORT}.`,
+						),
+					),
+				);
+				upstream.end();
+			});
+			return;
+		}
+		if (url.pathname.startsWith("/android/api/")) {
+			audit.recordable = false;
+			let androidCaller: TokenRecord;
+			try {
+				androidCaller = authenticate(request);
+			} catch (error) {
+				audit.kind = "auth";
+				audit.action = "auth:failed";
+				throw error;
+			}
+			requireScope(androidCaller, "exec");
+			const targetPath = url.pathname.slice("/android".length) + url.search;
+			await new Promise<void>((done, failed) => {
+				const headers: Record<string, string> = {};
+				if (typeof request.headers["content-type"] === "string") {
+					headers["content-type"] = request.headers["content-type"];
+				}
+				if (typeof request.headers["content-length"] === "string") {
+					headers["content-length"] = request.headers["content-length"];
+				}
+				const upstream = httpRequest(
+					{ hostname: "127.0.0.1", port: ANDROID_REMOTE_PORT, path: targetPath, method, headers },
+					(upRes) => {
+						const outHeaders: Record<string, string> = { "cache-control": "no-store" };
+						for (const key of ["content-type", "content-length", "x-accel-buffering"]) {
+							const val = upRes.headers[key];
+							if (typeof val === "string") outHeaders[key] = val;
+						}
+						response.writeHead(upRes.statusCode ?? 200, outHeaders);
+						upRes.pipe(response);
+						upRes.on("end", () => done());
+						upRes.on("error", () => done());
+					},
+				);
+				upstream.on("error", () =>
+					failed(
+						new HttpError(
+							502,
+							"bad_gateway",
+							`Android remote service is not running on 127.0.0.1:${ANDROID_REMOTE_PORT}.`,
+						),
+					),
+				);
+				response.on("close", () => {
+					if (!response.writableEnded) upstream.destroy();
+				});
+				if (method === "GET" || method === "HEAD" || request.readableEnded) {
+					upstream.end();
+				} else {
+					request.pipe(upstream);
+				}
+			});
+			return;
+		}
 		if (url.pathname === "/mcp") {
 			audit.action = "mcp";
 			if (method !== "POST") {
@@ -886,6 +1011,53 @@ export async function startDaemon(options: ListenOptions): Promise<RunningDaemon
 		throw new Error(`Refusing to listen on ${options.host}: TLS is not implemented yet, so only loopback is allowed.`);
 	}
 	const server = createServer(createRequestHandler(options));
+	server.on("upgrade", (request, socket, head) => {
+		const url = new URL(request.url ?? "/", "http://localhost");
+		if (url.pathname !== "/android/api/stream-ws") {
+			socket.destroy();
+			return;
+		}
+		let rawToken = "";
+		const authHeader = request.headers.authorization;
+		if (typeof authHeader === "string" && authHeader.toLowerCase().startsWith("bearer ")) {
+			rawToken = authHeader.slice(7).trim();
+		}
+		const protoHeader =
+			typeof request.headers["sec-websocket-protocol"] === "string" ? request.headers["sec-websocket-protocol"] : "";
+		const protos = protoHeader
+			.split(",")
+			.map((part) => part.trim())
+			.filter(Boolean);
+		if (!rawToken) {
+			const bearerProto = protos.find((part) => part.startsWith("bearer."));
+			if (bearerProto) rawToken = bearerProto.slice("bearer.".length);
+		}
+		const caller = rawToken ? options.tokens.verify(rawToken) : undefined;
+		if (!caller || !scopeAllows(caller.scope, "exec")) {
+			socket.write("HTTP/1.1 401 Unauthorized\r\n\r\n");
+			socket.destroy();
+			return;
+		}
+		const targetPath = url.pathname.slice("/android".length) + url.search;
+		const cleanProtos = protos.filter((part) => !part.startsWith("bearer."));
+		const upstream = netConnect(ANDROID_REMOTE_PORT, "127.0.0.1", () => {
+			const lines = [
+				`GET ${targetPath} HTTP/1.1`,
+				`Host: 127.0.0.1:${ANDROID_REMOTE_PORT}`,
+				"Upgrade: websocket",
+				"Connection: Upgrade",
+				`Sec-WebSocket-Key: ${request.headers["sec-websocket-key"] ?? ""}`,
+				`Sec-WebSocket-Version: ${request.headers["sec-websocket-version"] ?? "13"}`,
+			];
+			if (cleanProtos.length > 0) lines.push(`Sec-WebSocket-Protocol: ${cleanProtos.join(", ")}`);
+			upstream.write(`${lines.join("\r\n")}\r\n\r\n`);
+			if (head.length > 0) upstream.write(head);
+			upstream.pipe(socket);
+			socket.pipe(upstream);
+		});
+		upstream.on("error", () => socket.destroy());
+		socket.on("error", () => upstream.destroy());
+	});
 	await new Promise<void>((listening, failed) => {
 		server.once("error", failed);
 		server.listen(options.port, options.host, () => listening());
