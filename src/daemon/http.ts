@@ -74,6 +74,15 @@ const ANDROID_PAGE_HEADERS: Record<string, string> = {
 };
 const ANDROID_STATIC_PATHS = new Set(["/android/", "/android/styles.css", "/android/app.js", "/android/markdown.js"]);
 
+/** Where computeruse (https://github.com/jgunaratne/computeruse) listens on this machine. Unset: /computer is off. */
+function computerPort(): number | undefined {
+	const port = Number(process.env.AGENTD_COMPUTER_PORT);
+	return Number.isInteger(port) && port > 0 && port < 65536 ? port : undefined;
+}
+const COMPUTER_PREFIX = "/computer";
+/** The JSON API and its sockets, which the iPhone app uses. The web console needs a host name of its own. */
+const COMPUTER_API = `${COMPUTER_PREFIX}/api/`;
+
 /** The routes one node will pass on to a peer. */
 const FORWARDABLE = ["info", "tools", "tasks", "agents", "messages"];
 
@@ -509,6 +518,53 @@ export function createRequestHandler(
 		}
 	}
 
+	/**
+	 * Pass a request on to computeruse, which trusts this machine. Only the
+	 * headers it needs go along: this node's token must not leave the node.
+	 */
+	function proxyToComputer(
+		port: number,
+		url: URL,
+		method: string,
+		request: IncomingMessage,
+		response: ServerResponse,
+	): Promise<void> {
+		return new Promise<void>((done, failed) => {
+			const headers: Record<string, string> = {};
+			for (const key of ["content-type", "content-length", "accept"]) {
+				const value = request.headers[key];
+				if (typeof value === "string") headers[key] = value;
+			}
+			const path = url.pathname.slice(COMPUTER_PREFIX.length) + url.search;
+			const upstream = httpRequest({ hostname: "127.0.0.1", port, path, method, headers }, (answer) => {
+				const out: Record<string, string> = { "x-content-type-options": "nosniff" };
+				for (const key of ["content-type", "content-length", "cache-control"]) {
+					const value = answer.headers[key];
+					if (typeof value === "string") out[key] = value;
+				}
+				response.writeHead(answer.statusCode ?? 502, out);
+				answer.pipe(response);
+				answer.on("end", () => done());
+				answer.on("error", () => {
+					response.destroy();
+					done();
+				});
+			});
+			upstream.on("error", () => {
+				if (response.headersSent) {
+					response.destroy();
+					done();
+				} else {
+					failed(new HttpError(502, "bad_gateway", `computeruse is not running on 127.0.0.1:${port}.`));
+				}
+			});
+			response.on("close", () => {
+				if (!response.writableEnded) upstream.destroy();
+			});
+			request.pipe(upstream);
+		});
+	}
+
 	async function route(request: IncomingMessage, response: ServerResponse, audit: AuditContext): Promise<void> {
 		const url = new URL(request.url ?? "/", "http://localhost");
 		const segments = url.pathname.split("/").filter((segment) => segment.length > 0);
@@ -656,6 +712,24 @@ export function createRequestHandler(
 					request.pipe(upstream);
 				}
 			});
+			return;
+		}
+		if (url.pathname.startsWith(COMPUTER_API)) {
+			audit.recordable = false; // screenshots and polling would push everything else out of the log
+			const port = computerPort();
+			if (port === undefined) throw new HttpError(404, "not_found", "No such route.");
+			let computerCaller: TokenRecord;
+			try {
+				computerCaller = authenticate(request);
+			} catch (error) {
+				audit.kind = "auth";
+				audit.action = "auth:failed";
+				audit.recordable = true;
+				throw error;
+			}
+			// computeruse can type into a terminal, so reaching it is worth as much as running a command.
+			requireScope(computerCaller, "exec");
+			await proxyToComputer(port, url, method, request, response);
 			return;
 		}
 		if (url.pathname === "/mcp") {
@@ -1013,10 +1087,12 @@ export async function startDaemon(options: ListenOptions): Promise<RunningDaemon
 	const server = createServer(createRequestHandler(options));
 	server.on("upgrade", (request, socket, head) => {
 		const url = new URL(request.url ?? "/", "http://localhost");
-		if (url.pathname !== "/android/api/stream-ws") {
+		const port = url.pathname.startsWith(COMPUTER_API) ? computerPort() : undefined;
+		if (url.pathname !== "/android/api/stream-ws" && port === undefined) {
 			socket.destroy();
 			return;
 		}
+		const upstreamPort = port ?? ANDROID_REMOTE_PORT;
 		let rawToken = "";
 		const authHeader = request.headers.authorization;
 		if (typeof authHeader === "string" && authHeader.toLowerCase().startsWith("bearer ")) {
@@ -1038,12 +1114,13 @@ export async function startDaemon(options: ListenOptions): Promise<RunningDaemon
 			socket.destroy();
 			return;
 		}
-		const targetPath = url.pathname.slice("/android".length) + url.search;
+		const prefix = port === undefined ? "/android" : COMPUTER_PREFIX;
+		const targetPath = url.pathname.slice(prefix.length) + url.search;
 		const cleanProtos = protos.filter((part) => !part.startsWith("bearer."));
-		const upstream = netConnect(ANDROID_REMOTE_PORT, "127.0.0.1", () => {
+		const upstream = netConnect(upstreamPort, "127.0.0.1", () => {
 			const lines = [
 				`GET ${targetPath} HTTP/1.1`,
-				`Host: 127.0.0.1:${ANDROID_REMOTE_PORT}`,
+				`Host: 127.0.0.1:${upstreamPort}`,
 				"Upgrade: websocket",
 				"Connection: Upgrade",
 				`Sec-WebSocket-Key: ${request.headers["sec-websocket-key"] ?? ""}`,
@@ -1057,6 +1134,8 @@ export async function startDaemon(options: ListenOptions): Promise<RunningDaemon
 		});
 		upstream.on("error", () => socket.destroy());
 		socket.on("error", () => upstream.destroy());
+		upstream.on("close", () => socket.destroy());
+		socket.on("close", () => upstream.destroy());
 	});
 	await new Promise<void>((listening, failed) => {
 		server.once("error", failed);

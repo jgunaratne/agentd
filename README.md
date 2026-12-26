@@ -116,6 +116,13 @@ keeps no session. `docs/design.md` has an example for the Antigravity SDK.
 
 jtui can also work on a node directly: `jtui --remote https://node.example`.
 
+## Computer use
+
+A node can put [computeruse](https://github.com/jgunaratne/computeruse) on the internet: set
+`AGENTD_COMPUTER_PORT` to the port it listens on (`8787` by default) and the node passes
+`/computer/api/*` on to it, sockets included, for tokens with scope `exec`. The computeruse iPhone app
+then needs only `https://node.example/computer` and such a token.
+
 ## HTTP API
 
 All `/v1/*` routes require `Authorization: Bearer <token>`.
@@ -132,6 +139,7 @@ All `/v1/*` routes require `Authorization: Bearer <token>`.
 | `DELETE /v1/tasks/:id` | `exec` | Kill a running task |
 | `GET /v1/agents` | `exec` | List configured agents |
 | `POST /v1/agents/:name/runs` | `exec` | Start an agent run (tracked as a task) |
+| `/computer/api/*` | `exec` | Passed on to computeruse, when `AGENTD_COMPUTER_PORT` is set |
 | `GET`, `DELETE /v1/debug/events` | `admin` | Read the in-memory request log and the bandwidth counts, or clear the log |
 
 ### Web Debug View
