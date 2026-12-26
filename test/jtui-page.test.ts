@@ -43,4 +43,11 @@ describe("jtui page", () => {
 		expect(JTUI_PAGE_HTML).toContain("enqueuePrompt");
 		expect(JTUI_PAGE_HTML).toContain("drainQueue");
 	});
+
+	it("includes prior conversation history from the transcript in follow-up prompts", () => {
+		expect(JTUI_PAGE_HTML).toContain("buildPromptWithHistory");
+		expect(JTUI_PAGE_HTML).toContain("<conversation_history>");
+		expect(JTUI_PAGE_HTML).toContain("<latest_user_message>");
+		expect(JTUI_PAGE_HTML).toContain("{ prompt: requestPrompt, cwd, wait_ms: 0 }");
+	});
 });

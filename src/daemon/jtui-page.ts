@@ -324,6 +324,9 @@ export const JTUI_PAGE_HTML = `<!doctype html>
   const MAX_TRANSCRIPT_ENTRIES = 50;
   const MAX_TRANSCRIPT_CHARS = 250000;
   const MAX_HISTORY_ENTRIES = 100;
+  const MAX_CONTEXT_CHARS = 40000;
+  const MAX_TURN_OUTPUT_CHARS = 12000;
+  const MAX_PROMPT_TOTAL_CHARS = 80000;
   const POLL_WAIT_MS = 10000;
 
   let token = "";
@@ -910,6 +913,52 @@ export const JTUI_PAGE_HTML = `<!doctype html>
     runPrompt(next.prompt, existing);
   }
 
+  function buildPromptWithHistory(prompt, currentRecord) {
+    const budget = Math.min(MAX_CONTEXT_CHARS, MAX_PROMPT_TOTAL_CHARS - prompt.length - 512);
+    if (budget <= 0) return prompt;
+    const endIdx = currentRecord ? transcript.indexOf(currentRecord) : transcript.length;
+    const limit = endIdx >= 0 ? endIdx : transcript.length;
+    const turns = [];
+    for (let i = 0; i < limit; i++) {
+      const item = transcript[i];
+      if (!item || item.type !== "run" || item.queueId || item.status === "· cancelled") continue;
+      const userText = (item.prompt || "").trim();
+      if (!userText) continue;
+      const stdout = (item.stdout || "").trim();
+      const stderr = (item.stderr || "").trim();
+      if (!stdout && !stderr) continue;
+      const trimmedUser = trimTextTail(userText, MAX_TURN_OUTPUT_CHARS);
+      const assistantText = stdout
+        ? trimTextTail(stdout, MAX_TURN_OUTPUT_CHARS)
+        : "[stderr]\\n" + trimTextTail(stderr, MAX_TURN_OUTPUT_CHARS);
+      turns.push(
+        "<turn>\\n<user>\\n" + trimmedUser + "\\n</user>\\n<assistant>\\n" + assistantText + "\\n</assistant>\\n</turn>"
+      );
+    }
+    if (turns.length === 0) return prompt;
+    const selected = [];
+    let used = 0;
+    for (let i = turns.length - 1; i >= 0; i--) {
+      const block = turns[i];
+      const added = block.length + (selected.length > 0 ? 1 : 0);
+      if (used + added > budget) break;
+      selected.push(block);
+      used += added;
+    }
+    if (selected.length === 0) return prompt;
+    selected.reverse();
+    return (
+      "The following is the prior conversation history from this chat session. " +
+      "Use it as context when answering the latest user message.\\n\\n" +
+      "<conversation_history>\\n" +
+      selected.join("\\n") +
+      "\\n</conversation_history>\\n\\n" +
+      "<latest_user_message>\\n" +
+      prompt +
+      "\\n</latest_user_message>"
+    );
+  }
+
   async function runPrompt(prompt, existingParts) {
     const cwd = cwdInput.value.trim() || defaultCwd;
     storageSet(CWD_STORAGE_KEY, cwd);
@@ -928,6 +977,7 @@ export const JTUI_PAGE_HTML = `<!doctype html>
     } else {
       parts = createRunEntry(prompt, "· running jtui...", { startedAt });
     }
+    const requestPrompt = buildPromptWithHistory(prompt, parts.record);
     abortPoll = new AbortController();
     runningTaskId = "starting";
     setStatus("running", "running");
@@ -937,7 +987,7 @@ export const JTUI_PAGE_HTML = `<!doctype html>
       const snap = await api(
         "/v1/agents/" + encodeURIComponent(AGENT_NAME) + "/runs",
         "POST",
-        { prompt, cwd, wait_ms: 0 },
+        { prompt: requestPrompt, cwd, wait_ms: 0 },
         abortPoll.signal,
       );
       runningTaskId = snap.id;
@@ -1042,7 +1092,7 @@ export const JTUI_PAGE_HTML = `<!doctype html>
       appendSystem(
         "commands:\\n" +
         "  /cd <dir>   change working directory (or /cd to reset to default)\\n" +
-        "  /clear      clear terminal output (also Ctrl+L)\\n" +
+        "  /clear      clear terminal output and chat context (also Ctrl+L)\\n" +
         "  /stop       interrupt the running jtui task (also Ctrl+C)\\n" +
         "  /help       show this help\\n" +
         "keys:\\n" +
