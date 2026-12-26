@@ -112,7 +112,8 @@ git checkout and was started with `bin/agentd serve`.
 
 `POST /mcp` offers the same tools over the Model Context Protocol, for agents
 that can connect to an MCP server by URL with an `Authorization` header. It
-keeps no session. `docs/design.md` has an example for the Antigravity SDK.
+keeps no session. `docs/design.md` has an example for the Antigravity SDK. With computeruse on the node
+(below) it also offers the `computer_*` tools, so the agent can use a screen, mouse and keyboard.
 
 jtui can also work on a node directly: `jtui --remote https://node.example`.
 
@@ -122,6 +123,11 @@ A node can put [computeruse](https://github.com/jgunaratne/computeruse) on the i
 `AGENTD_COMPUTER_PORT` to the port it listens on (`8787` by default) and the node passes
 `/computer/api/*` on to it, sockets included, for tokens with scope `exec`. The computeruse iPhone app
 then needs only `https://node.example/computer` and such a token.
+
+The same setting adds computeruse's tools to `POST /mcp`: `computer_list`, `computer_open`, `computer_act`,
+`computer_wait` and `computer_close`. An agent elsewhere, such as one built with the Antigravity SDK, then drives
+those computers itself, one action at a time. computeruse still records each step, shows it live and asks a person
+to approve risky ones.
 
 ## HTTP API
 

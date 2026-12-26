@@ -18,6 +18,14 @@ const INVALID_REQUEST = -32600;
 const METHOD_NOT_FOUND = -32601;
 const INVALID_PARAMS = -32602;
 
+/** computeruse names all its tools this way; none of the node's own do. */
+const COMPUTER_TOOL = /^computer_/;
+
+const COMPUTER_INSTRUCTIONS =
+	" The computer_* tools use a screen, mouse and keyboard: computer_list names the computers, computer_open starts, " +
+	"computer_act does one thing and returns a screenshot, and computer_close ends. Say what you are doing in `say`; a " +
+	"person may be watching, and some actions wait for their approval.";
+
 export interface McpOptions {
 	name: string;
 	version: string;
@@ -27,6 +35,8 @@ export interface McpOptions {
 	/** The agents this node may start. Called on every use. */
 	agents: () => AgentDefinition[];
 	agentEnv?: Record<string, string>;
+	/** Sends one request to computeruse's own MCP endpoint, if this node has one. Called on every use. */
+	computer?: (request: unknown, signal: AbortSignal) => Promise<unknown> | undefined;
 }
 
 /** What to send back: a JSON body, or nothing for a notification. */
@@ -229,8 +239,41 @@ export function createMcpHandler(
 		`Relative paths resolve against ${options.defaultCwd} on that computer. ` +
 		"Use read, list, glob and grep to look around, edit and write to change files, and bash for commands.";
 
+	/**
+	 * Ask computeruse, which speaks MCP itself, and return its result. Undefined when this node has none.
+	 * Its tools can type into a terminal, so they need the same scope as running a command.
+	 */
+	async function askComputer(method: string, params: unknown, scope: Scope, signal: AbortSignal): Promise<unknown> {
+		if (!scopeAllows(scope, "exec")) return undefined;
+		const answer = await options.computer?.({ jsonrpc: "2.0", id: 1, method, params }, signal);
+		if (answer === undefined) return undefined;
+		const { result, error } = answer as { result?: unknown; error?: { code: number; message: string } };
+		if (error) throw new RpcError(error.code, error.message);
+		return result;
+	}
+
+	/** computeruse's tools, or none while it is not running: the node's own tools must keep working. */
+	async function computerTools(scope: Scope, signal: AbortSignal): Promise<unknown[]> {
+		try {
+			const listed = (await askComputer("tools/list", {}, scope, signal)) as { tools?: { name: string }[] } | undefined;
+			return (listed?.tools ?? []).filter((tool) => COMPUTER_TOOL.test(tool.name));
+		} catch {
+			return [];
+		}
+	}
+
 	async function callTool(params: unknown, scope: Scope, signal: AbortSignal): Promise<unknown> {
 		const request = (typeof params === "object" && params !== null ? params : {}) as Record<string, unknown>;
+		if (typeof request.name === "string" && COMPUTER_TOOL.test(request.name)) {
+			try {
+				const result = await askComputer("tools/call", params, scope, signal);
+				if (result !== undefined) return result;
+			} catch (error) {
+				if (error instanceof RpcError) throw error;
+				const text = error instanceof Error ? error.message : String(error);
+				return { content: [{ type: "text", text }], isError: true };
+			}
+		}
 		const tool = tools.find((candidate) => candidate.name === request.name);
 		if (!tool) throw new RpcError(INVALID_PARAMS, `Unknown tool: ${String(request.name)}`);
 		const args = request.arguments ?? {};
@@ -277,20 +320,24 @@ export function createMcpHandler(
 					protocolVersion: PROTOCOL_VERSIONS.includes(wanted) ? wanted : PROTOCOL_VERSIONS[0],
 					capabilities: { tools: {} },
 					serverInfo: { name: "agentd", version: options.version },
-					instructions,
+					instructions:
+						(await computerTools(scope, signal)).length > 0 ? instructions + COMPUTER_INSTRUCTIONS : instructions,
 				};
 			} else if (request.method === "ping") {
 				result = {};
 			} else if (request.method === "tools/list") {
 				result = {
-					tools: tools
-						.filter((tool) => scopeAllows(scope, tool.scope))
-						.map((tool) => ({
-							name: tool.name,
-							description: tool.description,
-							inputSchema: tool.parameters,
-							annotations: { readOnlyHint: tool.scope === "read" },
-						})),
+					tools: [
+						...tools
+							.filter((tool) => scopeAllows(scope, tool.scope))
+							.map((tool) => ({
+								name: tool.name,
+								description: tool.description,
+								inputSchema: tool.parameters,
+								annotations: { readOnlyHint: tool.scope === "read" },
+							})),
+						...(await computerTools(scope, signal)),
+					],
 				};
 			} else if (request.method === "tools/call") {
 				result = await callTool(request.params, scope, signal);

@@ -79,6 +79,25 @@ function computerPort(): number | undefined {
 	const port = Number(process.env.AGENTD_COMPUTER_PORT);
 	return Number.isInteger(port) && port > 0 && port < 65536 ? port : undefined;
 }
+/** One request to computeruse's MCP endpoint. A person may have to approve an action, but it answers before that. */
+async function askComputer(port: number, request: unknown, signal: AbortSignal): Promise<unknown> {
+	let response: Response;
+	try {
+		response = await fetch(`http://127.0.0.1:${port}/api/mcp`, {
+			method: "POST",
+			headers: { "content-type": "application/json" },
+			body: JSON.stringify(request),
+			signal,
+		});
+	} catch {
+		signal.throwIfAborted();
+		throw new Error(`computeruse is not running on 127.0.0.1:${port}.`);
+	}
+	if (response.status === 404 || response.status === 405)
+		throw new Error("This computeruse is too old for this. Update it.");
+	return await response.json();
+}
+
 const COMPUTER_PREFIX = "/computer";
 /** The JSON API and its sockets, which the iPhone app uses. The web console needs a host name of its own. */
 const COMPUTER_API = `${COMPUTER_PREFIX}/api/`;
@@ -442,6 +461,10 @@ export function createRequestHandler(
 	}
 
 	const mcp = createMcpHandler({
+		computer: (request, signal) => {
+			const port = computerPort();
+			return port === undefined ? undefined : askComputer(port, request, signal);
+		},
 		name: options.name,
 		version: options.version,
 		defaultCwd: options.defaultCwd,

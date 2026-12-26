@@ -23,6 +23,16 @@ beforeEach(async () => {
 		});
 		request.on("end", () => {
 			seen.push({ url: request.url, authorization: request.headers.authorization, body });
+			if (request.url === "/api/mcp") {
+				const { method, params } = JSON.parse(body);
+				const result =
+					method === "tools/list"
+						? { tools: [{ name: "computer_act", description: "d", inputSchema: {} }, { name: "bash" }] }
+						: { content: [{ type: "image", data: "AA==", mimeType: "image/png" }], isError: false, params };
+				response.writeHead(200, { "content-type": "application/json" });
+				response.end(JSON.stringify({ jsonrpc: "2.0", id: 1, result }));
+				return;
+			}
 			response.writeHead(201, { "content-type": "application/json", "set-cookie": "secret=1" });
 			response.end('{"ok":true}');
 		});
@@ -107,4 +117,55 @@ test("passes sockets on, with the same check", async () => {
 	expect(seen).toEqual([{ url: "/api/events/ws", authorization: undefined, body: "" }]);
 	expect(await upgrade(read)).toContain("401");
 	expect(seen).toHaveLength(1);
+});
+
+interface Result {
+	tools: { name: string }[];
+	instructions: string;
+	content: { type: string; text: string }[];
+	isError: boolean;
+}
+
+const mcp = async (token: string, method: string, params: unknown = {}) => {
+	const response = await fetch(`${daemon.url}/mcp`, {
+		method: "POST",
+		headers: { "content-type": "application/json", authorization: `Bearer ${token}` },
+		body: JSON.stringify({ jsonrpc: "2.0", id: 7, method, params }),
+	});
+	return (await response.json()) as { id: number; result: Result; error?: { message: string } };
+};
+const names = async (token: string) => (await mcp(token, "tools/list")).result.tools.map((tool) => tool.name);
+
+test("offers the computer tools over MCP next to its own", async () => {
+	const listed = await names(exec);
+	expect(listed).toContain("computer_act");
+	expect(listed.filter((name) => name === "bash")).toHaveLength(1); // only computer_* is taken over
+	expect((await mcp(exec, "initialize")).result.instructions).toContain("computer_open");
+
+	const params = { name: "computer_act", arguments: { session: "s", action: "screenshot" } };
+	const answer = await mcp(exec, "tools/call", params);
+	expect(answer.id).toBe(7);
+	expect(answer.result.content[0]?.type).toBe("image");
+	expect(JSON.parse(seen.at(-1)?.body ?? "").params).toEqual(params);
+	expect(seen.at(-1)?.authorization).toBeUndefined();
+});
+
+test("keeps the computer tools from tokens without scope exec", async () => {
+	expect(await names(read)).not.toContain("computer_act");
+	expect((await mcp(read, "tools/call", { name: "computer_act", arguments: {} })).error?.message).toContain(
+		"Unknown tool",
+	);
+	expect(seen).toEqual([]);
+});
+
+test("its own tools keep working while computeruse is away", async () => {
+	await new Promise((closed) => upstream.close(closed));
+	expect(await names(exec)).toContain("bash");
+	const answer = await mcp(exec, "tools/call", { name: "computer_act", arguments: {} });
+	expect(answer.result.isError).toBe(true);
+	expect(answer.result.content[0]?.text).toContain("not running");
+	delete process.env.AGENTD_COMPUTER_PORT;
+	expect((await mcp(exec, "tools/call", { name: "computer_act", arguments: {} })).error?.message).toContain(
+		"Unknown tool",
+	);
 });

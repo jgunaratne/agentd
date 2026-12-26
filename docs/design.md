@@ -391,6 +391,10 @@ config = LocalAgentConfig(
 Agents that read an MCP configuration file take the same two things: the URL
 and an `Authorization` header.
 
+With `AGENTD_COMPUTER_PORT` set, the node also lists the tools of the computeruse server on that port, all named
+`computer_*`, and passes calls to them on to its `/api/mcp`. They need scope `exec`. While computeruse is not
+running they are left out, and the node's own tools keep working.
+
 Tested with raw JSON-RPC requests over HTTP. Not yet tried with the SDK or with
 any agent's MCP client. An agent keeps its own local tools as well, so it can
 still act on the wrong machine; the instructions and tool descriptions are the
